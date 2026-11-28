@@ -5,6 +5,104 @@ Music Assistant, rebuilt from upstream's own release with the patches in
 applied. Each entry names the upstream release it carries and the patches on top
 of it.
 
+## 2.10.14-upnext.1
+
+Built from [Music Assistant 2.10.14](https://github.com/music-assistant/server/releases/tag/2.10.14), with these patches applied:
+
+- **server** — diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
+- **server** — Stop re-asking Pocket Casts for the same account-wide status
+- **server** — Give the browse folders their episodes' show notes
+- **server** — Let a library listing start at a first letter
+- **server** — Let a layout file drop duplicate recommendation rows, hide
+- **server** — Add a paged playlist contents command
+- **server** — Let loudness analysis be disabled
+- **server** — Test the first-letter jump on the playlists listing
+- **server** — Count a playlist's items for a numbered jump strip
+- **server** — Log a long silence from the Spotify Soloist capture
+- **server** — Send the stream format and the artist image with the
+- **server** — Jump by artist or album in a playlist sorted that way
+- **server** — Close a now-playing dashboard that stays open beside idle
+- **server** — Sleep timer: stop at the end of a track, an album or a
+- **server** — Read a big playlist once per visit, not once per page
+- **server** — Sleep timer: quiet re-check while paused, read the queue only
+- **server** — Now-playing dashboard: watch the player it shows, not the
+- **server** — Install the patched frontend wheel over the pinned one
+- **server** — Look for a user-supplied app_vars.json in the add-on data directory
+- **server** — Preserve multichannel PCM and convert DSD safely
+- **server** — Recognize DFF streams as DSD for PCM buffer accounting
+- **server** — Preserve direct DSD stereo downmix gain
+- **server** — Test MPD high-resolution multichannel settings
+- **server** — Read the decoded stream format from lighter stream records
+- **server** — A provider's new artwork replaces the artwork it gave before
+- **server** — Add HVSC SID rendering provider with stereo widening
+- **server** — Build the upstream sidplayfp CLI with SIDLite for the runtime image
+- **frontend** — Refuse to render form controls from metadata markdown
+- **frontend** — Show a podcast episode's show notes where lyrics go
+- **frontend** — Add an A-Z strip to selected library listings
+- **frontend** — Page a playlist's tracks from the server, with an A-Z strip
+- **frontend** — Show the A-Z strip on the playlists listing
+- **frontend** — Numbered jump strip for long playlists in their own order
+- **frontend** — Now-playing dashboard: artist portrait, bigger artwork,
+- **frontend** — Now-playing dashboard: full-height portrait, sharp art, new
+- **frontend** — A-Z strip on a playlist sorted by artist or album
+- **frontend** — Sleep timer menu: end of track or chapter, end of album,
+- **frontend** — Now-playing dashboard: one cover request, lyrics clock only
+- **frontend** — Keep plain-text descriptions instead of re-parsing them on
+- **frontend** — Jumped list: skip layout and paint of rows off screen
+
+### Upstream release notes for 2.10.14
+
+#### 📦 Stable Release
+
+_Changes since [2.10.13](https://github.com/music-assistant/server/releases/tag/2.10.13)_
+
+##### 🚀 Features and enhancements
+
+- Sync uploaded YouTube Music music into the library (by @MarvinSchenkel in #8114)
+
+##### 🐛 Bugfixes
+
+- Decode HTML entities in radio stream titles (by @zackwag in #7868)
+- Stop an announcement to an AirPlay group from resuming the old queue (by @MarvinSchenkel in #7959)
+- Sync Audible audiobooks that have no cover image (by @MarvinSchenkel in #7993)
+- Keep HEOS groups in sync after the controller reconnects (by @MarvinSchenkel in #7994)
+- Add a Bluesound player that doesn't answer at startup as unavailable (by @MarvinSchenkel in #7995)
+- Keep adding Bluesound players when a stereo pair speaker has no presets (by @MarvinSchenkel in #7996)
+- Don't create dashboard displays for Chromecast Audio and Home Mini speakers (by @MarvinSchenkel in #7997)
+- Stop the queue when another device takes over Spotify playback (by @MarvinSchenkel in #8007)
+- Keep a group playing when a play request on one of its speakers cannot start (by @marcelveldt in #8019)
+- Keep Spotify Connect paused when a speaker reopens its stream (by @marcelveldt in #8049)
+- Deezer: fix audiobooks stopping after the first chapter (by @jdaberkow in #8054)
+- Fix missing last track when a CUE sheet lists one file per track (by @OzGav in #8057)
+- Fix the AirPlay Receiver sometimes not starting or stopping playback (by @marcelveldt in #8065)
+- MusicCast: don't show the previous track's info while on an input like TV (by @fmunkes in #8067)
+- Fix Sendspin player takeover for legacy clients with a lowercase MAC id (by @MarvinSchenkel in #8073)
+- Fix Apple Music start delay that grows with track length (by @MarvinSchenkel in #8099)
+- Check a radio station again after its address could not be reached (by @OzGav in #8100)
+- Fix playback stopping when the next track changes right after a track starts (by @maximmaxim345 in #8101)
+- Stop an AirPlay play echo during group setup from resuming the old queue (by @MarvinSchenkel in #8103)
+- Let Cast speakers in a Sendspin group play short sounds from the start (by @marcelveldt in #8119)
+- Fix Spotify Connect hanging after a stop with go-librespot (by @marcelveldt in #8127)
+- Fix Spotify Connect staying silent when playback starts outside the Spotify app (by @marcelveldt in #8129)
+- Keep syncing YouTube Music tracks when an upload can't be resolved (by @chrisuthe in #8130)
+- Keep yt-dlp up to date for YouTube Music (by @MarvinSchenkel in #8137)
+- Fix short audio gaps in live inputs when the server briefly stalls (by @MarvinSchenkel in #8138)
+- Keep WiiM and Bose SoundTouch speakers at their own volume when AirPlay starts (by @marcelveldt in #8176)
+- Bump `aiosendspin` to 11.0.0 to fix silent line-in from idle Sendspin devices (by @maximmaxim345 in #8184)
+- Play podcast episodes from Spotify playlists instead of failing on them as tracks (by @joepadmiraal in #8188)
+
+##### 🧰 Maintenance and dependency bumps
+
+- Keep the control connection to HomePods and Apple TVs open (by @marcelveldt in #8145)
+- Remove CodSpeed benchmarks (by @MarvinSchenkel in #8146)
+- Update airplay-cli to v0.5.19 (by @musicassistant-bot[bot] in #8200)
+
+#### :bow: Thanks to our contributors
+
+Special thanks to the following contributors who helped with this release:
+
+@MarvinSchenkel, @OzGav, @chrisuthe, @fmunkes, @jdaberkow, @joepadmiraal, @marcelveldt, @maximmaxim345, @zackwag
+
 ## 2.10.13-upnext.1
 
 Built from [Music Assistant 2.10.13](https://github.com/music-assistant/server/releases/tag/2.10.13), with these patches applied:
