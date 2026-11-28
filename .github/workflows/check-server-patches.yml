@@ -1,0 +1,47 @@
+name: Check server patches
+on:
+  pull_request:
+    paths:
+      - 'patches/server/**'
+      - '.github/workflows/check-server-patches.yml'
+      - 'tests/**'
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'patches/server/**'
+      - '.github/workflows/check-server-patches.yml'
+      - 'tests/**'
+permissions:
+  contents: read
+jobs:
+  patch-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: music-assistant/server
+          # Exact upstream tree from failed add-on run #217 (2.10.14).
+          ref: a7af18f396439d2557a64c4d192b06c8ea56e6d7
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Apply every server patch in publish order
+        working-directory: source
+        run: |
+          set -euo pipefail
+          for patch in ../patches/server/*.patch; do
+            echo "::group::$(basename "$patch")"
+            git apply --verbose "$patch"
+            echo "::endgroup::"
+          done
+      - name: Compile the complete patched server tree
+        run: python -m compileall -q source/music_assistant source/tests
+      - name: Install lightweight regression dependencies
+        run: python -m pip install pytest pytest-asyncio
+      - name: Test repository helpers and isolated idle-close timer
+        env:
+          PATCHED_SERVER: source
+        run: python -m pytest tests -q
