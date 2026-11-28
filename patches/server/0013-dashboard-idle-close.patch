@@ -49,7 +49,7 @@ index 37b177d..465d6de 100644
 -from music_assistant_models.enums import DashboardType
 +from music_assistant_models.enums import DashboardType, EventType, PlaybackState
  from music_assistant_models.errors import PlayerUnavailableError
- from pychromecast.const import CAST_TYPE_CHROMECAST
+ from pychromecast.const import CAST_TYPE_CHROMECAST, CAST_TYPES
  from pychromecast.socket_client import CONNECTION_STATUS_CONNECTED, CONNECTION_STATUS_LOST
  
 -from .constants import MASS_APP_ID
