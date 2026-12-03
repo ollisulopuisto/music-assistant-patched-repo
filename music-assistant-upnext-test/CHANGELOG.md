@@ -5,6 +5,77 @@ Music Assistant, rebuilt from upstream's own release with the patches in
 applied. Each entry names the upstream release it carries and the patches on top
 of it.
 
+## 2.10.15-upnext.1
+
+Built from [Music Assistant 2.10.15](https://github.com/music-assistant/server/releases/tag/2.10.15), with these patches applied:
+
+- **server** — diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
+- **server** — Stop re-asking Pocket Casts for the same account-wide status
+- **server** — Give the browse folders their episodes' show notes
+- **server** — Let a library listing start at a first letter
+- **server** — Let a layout file drop duplicate recommendation rows, hide
+- **server** — Add a paged playlist contents command
+- **server** — Let loudness analysis be disabled
+- **server** — Test the first-letter jump on the playlists listing
+- **server** — Count a playlist's items for a numbered jump strip
+- **server** — Log a long silence from the Spotify Soloist capture
+- **server** — Send the stream format and the artist image with the
+- **server** — Jump by artist or album in a playlist sorted that way
+- **server** — Close a now-playing dashboard that stays open beside idle
+- **server** — Sleep timer: stop at the end of a track, an album or a
+- **server** — Read a big playlist once per visit, not once per page
+- **server** — Sleep timer: quiet re-check while paused, read the queue only
+- **server** — Now-playing dashboard: watch the player it shows, not the
+- **server** — Install the patched frontend wheel over the pinned one
+- **server** — Look for a user-supplied app_vars.json in the add-on data directory
+- **server** — Preserve multichannel PCM and convert DSD safely
+- **server** — Recognize DFF streams as DSD for PCM buffer accounting
+- **server** — Preserve direct DSD stereo downmix gain
+- **server** — Test MPD high-resolution multichannel settings
+- **server** — Read the decoded stream format from lighter stream records
+- **server** — A provider's new artwork replaces the artwork it gave before
+- **server** — Add HVSC SID rendering provider with stereo widening
+- **server** — Build the upstream sidplayfp CLI with SIDLite for the runtime image
+- **frontend** — Refuse to render form controls from metadata markdown
+- **frontend** — Show a podcast episode's show notes where lyrics go
+- **frontend** — Add an A-Z strip to selected library listings
+- **frontend** — Page a playlist's tracks from the server, with an A-Z strip
+- **frontend** — Show the A-Z strip on the playlists listing
+- **frontend** — Numbered jump strip for long playlists in their own order
+- **frontend** — Now-playing dashboard: artist portrait, bigger artwork,
+- **frontend** — Now-playing dashboard: full-height portrait, sharp art, new
+- **frontend** — A-Z strip on a playlist sorted by artist or album
+- **frontend** — Sleep timer menu: end of track or chapter, end of album,
+- **frontend** — Now-playing dashboard: one cover request, lyrics clock only
+- **frontend** — Keep plain-text descriptions instead of re-parsing them on
+- **frontend** — Jumped list: skip layout and paint of rows off screen
+
+### Upstream release notes for 2.10.15
+
+#### ⚠️ Important Notes
+
+This is the last patch release of 2.10! Version 2.11 lands on December 16th, and we're throwing a release party at 21:00 CET. Keep an eye on the socials to join.
+
+---
+
+#### 📦 Stable Release
+
+_Changes since [2.10.14](https://github.com/music-assistant/server/releases/tag/2.10.14)_
+
+##### 🐛 Bugfixes
+
+- Keep a WiiM seek from jumping ahead by the previous stream's position (by @GoatsAndMonkeys in #7271)
+- Give each self-titled album its own folder in Local files (by @OzGav in #8294)
+- Fix WebDAV setup failing for a share served at the server root (by @OzGav in #8295)
+- Turn Smart Fades off on systems below its recommended hardware (by @marcelveldt in #8369)
+- Back off when refreshing the SoundCloud access token fails (by @MarvinSchenkel in #8434)
+
+#### :bow: Thanks to our contributors
+
+Special thanks to the following contributors who helped with this release:
+
+@GoatsAndMonkeys, @MarvinSchenkel, @OzGav, @marcelveldt
+
 ## 2.10.14-upnext.1
 
 Built from [Music Assistant 2.10.14](https://github.com/music-assistant/server/releases/tag/2.10.14), with these patches applied:
