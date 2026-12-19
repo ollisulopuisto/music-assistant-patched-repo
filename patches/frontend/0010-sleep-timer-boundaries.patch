@@ -6,108 +6,61 @@ Subject: [PATCH] Sleep timer menu: end of track or chapter, end of album,
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
----
- src/helpers/sleep_timer.ts        | 23 +++++++++++++++++
- src/plugins/api/index.ts          | 13 ++++++++--
- src/plugins/api/interfaces.ts     |  2 ++
- src/translations/en.json          | 10 +++++++
- tests/helpers/sleep_timer.test.ts | 43 +++++++++++++++++++++++++++++++
- 5 files changed, 89 insertions(+), 2 deletions(-)
- create mode 100644 tests/helpers/sleep_timer.test.ts
 
 diff --git a/src/helpers/sleep_timer.ts b/src/helpers/sleep_timer.ts
-index f3737a7..80beec3 100644
+index b9d36a082dbb4b98a1b2fb35a1457c1c878f6707..2065e46a64c3d2e7a74cc30ff911b39c93de93b0 100644
 --- a/src/helpers/sleep_timer.ts
 +++ b/src/helpers/sleep_timer.ts
-@@ -42,6 +42,29 @@ export const getSleepTimerMenuItems = (player: Player): ContextMenuItem[] => {
-     labelArgs: [],
-     action: () => api.setSleepTimer(player.player_id, preset.minutes * 60),
-   }));
-+  // stop at a boundary in the queue instead of after a fixed time
-+  menuItems.push(
-+    {
-+      label: "sleep_timer_track_end",
-+      labelArgs: [],
-+      action: () => api.setSleepTimer(player.player_id, 0, "track_end"),
-+    },
-+    {
-+      label: "sleep_timer_album_end",
-+      labelArgs: [],
-+      action: () => api.setSleepTimer(player.player_id, 0, "album_end"),
-+    },
-+    {
-+      label: "sleep_timer_fit",
-+      labelArgs: [],
-+      subItems: SLEEP_TIMER_PRESETS.map((preset) => ({
-+        label: `sleep_timer_fit_preset.${preset.minutes}`,
+@@ -112,6 +112,22 @@ export const getSleepTimerMenuItems = (player: Player): ContextMenuItem[] => {
+         selected: player.sleep_timer_mode === mode,
+       });
+     }
++    menuItems.push(
++      {
++        label: "sleep_timer_album_end",
 +        labelArgs: [],
-+        action: () =>
-+          api.setSleepTimer(player.player_id, preset.minutes * 60, "fit"),
-+      })),
-+    },
-+  );
++        action: () => api.setBoundarySleepTimer(player.player_id, "album_end"),
++      },
++      {
++        label: "sleep_timer_fit",
++        labelArgs: [],
++        subItems: SLEEP_TIMER_PRESETS.map(({ minutes }) => ({
++          label: `sleep_timer_fit_preset.${minutes}`,
++          labelArgs: [],
++          action: () => api.setBoundarySleepTimer(player.player_id, "fit", minutes * 60),
++        })),
++      },
++    );
+   }
    if (sleepTimerActive(player)) {
      menuItems.push({
-       label: "sleep_timer_cancel",
 diff --git a/src/plugins/api/index.ts b/src/plugins/api/index.ts
-index e645f0c..7795818 100644
+index 3b5334c635ba03006ae0ea6ddda5339e08b0d3a3..44c12ef370f9da029afa553f129aca5b9d23272f 100644
 --- a/src/plugins/api/index.ts
 +++ b/src/plugins/api/index.ts
-@@ -73,6 +73,7 @@ import {
-   UserRole,
-   MediaCollection,
-   ArtistType,
-+  SleepTimerMode,
- } from "./interfaces";
- 
- const DEBUG = process.env.NODE_ENV === "development";
-@@ -2136,14 +2137,22 @@ export class MusicAssistantApi {
+@@ -2887,6 +2887,14 @@ export class MusicAssistantApi {
      });
    }
  
--  public setSleepTimer(playerId: string, seconds: number): Promise<number> {
-+  public setSleepTimer(
-+    playerId: string,
-+    seconds: number,
-+    mode: SleepTimerMode = "duration",
++  public setBoundarySleepTimer(
++    playerId: string, boundary: "album_end" | "fit", seconds?: number,
 +  ): Promise<number> {
-     /*
--      Set a sleep timer that stops playback after the given number of seconds.
-+      Set a sleep timer. By default it stops playback after the given number of
-+      seconds. With mode track_end or album_end it stops at the end of the
-+      playing track (or chapter) or album, and with fit at the last track or
-+      chapter end that comes within the given seconds.
-       Returns the expiry (unix utc timestamp).
-     */
-     return this.sendCommand("players/sleep_timer/set", {
-       player_id: playerId,
-       seconds,
-+      mode,
-     });
-   }
- 
-diff --git a/src/plugins/api/interfaces.ts b/src/plugins/api/interfaces.ts
-index 869a672..59bf30d 100644
---- a/src/plugins/api/interfaces.ts
-+++ b/src/plugins/api/interfaces.ts
-@@ -409,6 +409,8 @@ export enum SourceControl {
-   UNKNOWN = "unknown",
- }
- 
-+export type SleepTimerMode = "duration" | "track_end" | "album_end" | "fit";
++    return this.sendCommand("players/sleep_timer/set_boundary", {
++      player_id: playerId, boundary, seconds,
++    });
++  }
 +
- export enum EventType {
-   PLAYER_ADDED = "player_added",
-   PLAYER_UPDATED = "player_updated",
+   public clearSleepTimer(playerId: string): Promise<void> {
+     /*
+       Clear the active sleep timer for the given player.
 diff --git a/src/translations/en.json b/src/translations/en.json
-index 0e6d4d6..7a3c0a9 100644
+index 3c26a02cc1dae3528a112e13ac9669d5f226766e..3df2a7d8f64384fd36b9de1ce333067db8f222bb 100644
 --- a/src/translations/en.json
 +++ b/src/translations/en.json
-@@ -2246,6 +2246,16 @@
+@@ -3580,6 +3580,15 @@
          "60": "1 hour",
          "120": "2 hours"
      },
-+    "sleep_timer_track_end": "End of this track or chapter",
 +    "sleep_timer_album_end": "End of this album",
 +    "sleep_timer_fit": "Finish within…",
 +    "sleep_timer_fit_preset": {
@@ -117,12 +70,12 @@ index 0e6d4d6..7a3c0a9 100644
 +        "60": "Last track or chapter ending within 1 hour",
 +        "120": "Last track or chapter ending within 2 hours"
 +    },
-     "shuffle_smart_active": "Smart shuffle is on. Click to turn it off.",
-     "goto_album_radio": "View album endless mix",
-     "goto_artist_radio": "View artist endless mix",
+     "sleep_timer_end_of_chapter": "End of chapter",
+     "sleep_timer_end_of_item": {
+         "track": "End of track",
 diff --git a/tests/helpers/sleep_timer.test.ts b/tests/helpers/sleep_timer.test.ts
 new file mode 100644
-index 0000000..44af42f
+index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded759a728d
 --- /dev/null
 +++ b/tests/helpers/sleep_timer.test.ts
 @@ -0,0 +1,43 @@
@@ -169,6 +122,3 @@ index 0000000..44af42f
 +    expect(api.setSleepTimer).toHaveBeenCalledWith("p1", 1800, "fit");
 +  });
 +});
--- 
-2.43.0
-

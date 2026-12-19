@@ -4,26 +4,27 @@ Date: Fri, 23 Oct 2026 21:51:41 +0000
 Subject: [PATCH] Read the decoded stream format from lighter stream records
  too
 
----
- music_assistant/helpers/audio.py | 5 ++++-
- 1 file changed, 4 insertions(+), 1 deletion(-)
-
 diff --git a/music_assistant/helpers/audio.py b/music_assistant/helpers/audio.py
-index df00b6b09..f4e1c41dd 100644
+index 7f6bf71e5ec62b9917a8173eb0e832bf8fce5f86..0701f48d10c561898a59f391fd495c6a9b615d51 100644
 --- a/music_assistant/helpers/audio.py
 +++ b/music_assistant/helpers/audio.py
-@@ -752,7 +752,10 @@ def arriving_audio_format(streamdetails: StreamDetails) -> AudioFormat:
+@@ -721,7 +721,7 @@ def arriving_audio_format(streamdetails: StreamDetails) -> AudioFormat:
  
      :param streamdetails: The stream the audio belongs to.
      """
 -    return streamdetails.decoded_audio_format or streamdetails.audio_format
-+    # getattr: a stream described by something lighter than a full StreamDetails (a test
-+    # double, a plugin's own record) has no decoded format and is what it says it is
-+    decoded = getattr(streamdetails, "decoded_audio_format", None)
-+    return decoded or streamdetails.audio_format
++    return getattr(streamdetails, "decoded_audio_format", None) or streamdetails.audio_format
  
  
- def pcm_container_bit_depth(bit_depth: int) -> int:
--- 
-2.43.0
-
+ def is_dsd_audio_format(audio_format: AudioFormat) -> bool:
+@@ -734,8 +734,8 @@ def is_dsd_audio_format(audio_format: AudioFormat) -> bool:
+ 
+ def is_dsd_stream(streamdetails: StreamDetails) -> bool:
+     """Return whether a stream contains DSD, including DFF/DST local files."""
+-    if streamdetails.decoded_audio_format is not None:
+-        return is_dsd_audio_format(streamdetails.decoded_audio_format)
++    if (decoded := getattr(streamdetails, "decoded_audio_format", None)) is not None:
++        return is_dsd_audio_format(decoded)
+     if is_dsd_audio_format(streamdetails.audio_format):
+         return True
+     path = streamdetails.path

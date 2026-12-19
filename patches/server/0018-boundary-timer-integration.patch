@@ -1,0 +1,56 @@
+Exercise the restored album timer across pause and resume
+
+diff --git a/music_assistant/providers/chromecast/dashboard.py b/music_assistant/providers/chromecast/dashboard.py
+index 372279d615d22941314ee1113ad3f7005192ac54..f0799e0285af022f9d0aeedf255d452cb74bad1a 100644
+--- a/music_assistant/providers/chromecast/dashboard.py
++++ b/music_assistant/providers/chromecast/dashboard.py
+@@ -24,7 +24,7 @@ from .player import ChromecastPlayer
+ if TYPE_CHECKING:
+     import asyncio
+     from collections.abc import Callable
+-    
++
+     from music_assistant_models.event import MassEvent
+     from pychromecast.controllers.receiver import CastStatus
+     from pychromecast.controllers.receiver import CastStatusListener as ReceiverStatusListener
+diff --git a/tests/controllers/players/test_player_controller.py b/tests/controllers/players/test_player_controller.py
+index 081292b973e655467350a5d72012676ecbbed571..f2e1b112ff56256802880c5f723883563e3143d7 100644
+--- a/tests/controllers/players/test_player_controller.py
++++ b/tests/controllers/players/test_player_controller.py
+@@ -1067,6 +1067,36 @@ class TestSleepTimer:
+         _refresh(player)
+         return controller, player
+ 
++    async def test_album_boundary_timer_survives_a_pause_without_stopping(
++        self, mock_mass: MagicMock
++    ) -> None:
++        controller, player = self._player(mock_mass)
++        queue = SimpleNamespace(
++            queue_id="player_1", current_index=0, corrected_elapsed_time=20,
++            playback_speed=1.0, ended=False, state=PlaybackState.PLAYING,
++        )
++        album = SimpleNamespace(uri="album://a")
++        mock_mass.player_queues.queue_data_or_none.return_value = SimpleNamespace(items=[
++            SimpleNamespace(queue_item_id=f"t{i}", duration=60,
++                            media_item=SimpleNamespace(album=album, metadata=None))
++            for i in range(2)
++        ])
++        controller.cmd_stop = AsyncMock()  # type: ignore[method-assign]
++        with patch.object(controller, "get_active_queue", return_value=queue):
++            expires_at = controller.set_boundary_sleep_timer("player_1", "album_end")
++            assert player.sleep_timer_expires_at == expires_at
++            assert mock_mass.call_later.call_args.args[0] == 100
++            queue.state = PlaybackState.PAUSED
++            await controller._handle_sleep_timer_expired("player_1")
++            controller.cmd_stop.assert_not_awaited()
++            assert mock_mass.call_later.call_args.args[0] == 5
++            queue.state = PlaybackState.PLAYING
++            queue.current_index = 1
++            queue.corrected_elapsed_time = 60
++            await controller._handle_sleep_timer_expired("player_1")
++        controller.cmd_stop.assert_awaited_once_with("player_1")
++        assert player.sleep_timer_expires_at is None
++
+     def test_set_and_clear_sleep_timer(self, mock_mass: MagicMock) -> None:
+         """Setting a sleep timer exposes state and schedules the stop callback."""
+         controller, player = self._player(mock_mass)

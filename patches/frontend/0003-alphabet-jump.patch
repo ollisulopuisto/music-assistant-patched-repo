@@ -32,1217 +32,167 @@ a test reaching for it would assert nothing.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01VpS6zTXcRdworxLZ6Dp1De
----
- src/components/AlphabetJumpBar.vue |  95 ++++++++++++++++++++++++++
- src/components/ItemsListing.vue    | 104 ++++++++++++++++++++++++++++-
- src/helpers/alphabet_jump.ts       |  48 +++++++++++++
- src/plugins/api/index.ts           |  30 +++++++++
- src/translations/en.json           |   1 +
- src/views/LibraryAlbums.vue        |  10 +++
- src/views/LibraryArtists.vue       |  10 +++
- src/views/LibraryAudiobooks.vue    |  12 ++++
- src/views/LibraryGenres.vue        |   3 +
- src/views/LibraryPlaylists.vue     |  10 +++
- src/views/LibraryPodcasts.vue      |  10 +++
- src/views/LibraryRadios.vue        |  10 +++
- src/views/LibraryTracks.vue        |  10 +++
- 13 files changed, 352 insertions(+), 1 deletion(-)
- create mode 100644 src/components/AlphabetJumpBar.vue
- create mode 100644 src/helpers/alphabet_jump.ts
 
-diff --git a/src/components/AlphabetJumpBar.vue b/src/components/AlphabetJumpBar.vue
-new file mode 100644
-index 0000000..ac5ff7f
---- /dev/null
-+++ b/src/components/AlphabetJumpBar.vue
-@@ -0,0 +1,95 @@
-+<template>
-+  <div
-+    class="alphabet-jump-bar"
-+    role="navigation"
-+    :aria-label="$t('tooltip.jump_to_letter')"
-+  >
-+    <button
-+      v-for="letter in letters"
-+      :key="letter"
-+      type="button"
-+      class="alphabet-jump-bar__letter"
-+      :class="{ 'alphabet-jump-bar__letter--active': letter === active }"
-+      :aria-current="letter === active ? 'true' : undefined"
-+      :disabled="disabled"
-+      @click="emit('jump', letter === TOP ? undefined : letter.toLowerCase())"
-+    >
-+      {{ letter }}
-+    </button>
-+  </div>
-+</template>
-+
-+<script setup lang="ts">
-+/**
-+ * The A-Z strip that jumps a long listing to a letter.
-+ *
-+ * Leading "#" is the top of the listing rather than a letter of its own: names that
-+ * start with a digit, and names like "!!!" that reduce to nothing once punctuation is
-+ * stripped, all sort above "a", so starting from the beginning is where they are.
-+ */
-+const TOP = "#";
-+const letters = [TOP, ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
-+
-+defineProps<{
-+  /** The letter to mark as where the listing currently is, if any. */
-+  active?: string;
-+  /** Greys the strip out while the listing it drives is busy. */
-+  disabled?: boolean;
-+}>();
-+
-+const emit = defineEmits<{
-+  /** A letter was picked; undefined means the top of the listing. */
-+  (e: "jump", letter: string | undefined): void;
-+}>();
-+</script>
-+
-+<style scoped>
-+.alphabet-jump-bar {
-+  /* pinned, so the alphabet stays reachable once the listing is scrolled past it */
-+  position: sticky;
-+  top: 0;
-+  z-index: 2;
-+  background-color: rgb(var(--v-theme-surface));
-+  border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-+  display: flex;
-+  align-items: center;
-+  gap: 1px;
-+  padding: 4px 10px;
-+  /* a library with every letter still fits a phone: the strip scrolls rather than wraps,
-+     so the listing below it never moves down a row */
-+  overflow-x: auto;
-+  scrollbar-width: none;
-+}
-+
-+.alphabet-jump-bar::-webkit-scrollbar {
-+  display: none;
-+}
-+
-+.alphabet-jump-bar__letter {
-+  flex: 1 0 auto;
-+  min-width: 22px;
-+  padding: 2px 0;
-+  border-radius: 4px;
-+  font-size: 0.75rem;
-+  line-height: 1.25rem;
-+  font-variant-numeric: tabular-nums;
-+  color: rgb(var(--v-theme-on-surface));
-+  opacity: 0.6;
-+}
-+
-+.alphabet-jump-bar__letter:hover:not(:disabled) {
-+  opacity: 1;
-+  background-color: rgba(var(--v-theme-on-surface), 0.08);
-+}
-+
-+.alphabet-jump-bar__letter--active {
-+  opacity: 1;
-+  font-weight: 700;
-+  background-color: rgba(var(--v-theme-primary), 0.16);
-+  color: rgb(var(--v-theme-primary));
-+}
-+
-+.alphabet-jump-bar__letter:disabled {
-+  opacity: 0.3;
-+}
-+</style>
-diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
-index 0786838..f512953 100644
---- a/src/components/ItemsListing.vue
-+++ b/src/components/ItemsListing.vue
-@@ -82,6 +82,14 @@
-       </Button>
-     </div>
- 
-+    <AlphabetJumpBar
-+      v-if="alphabetJumpAvailable && expanded"
-+      ref="jumpBarRef"
-+      :active="activeJumpLetter"
-+      :disabled="loading"
-+      @jump="jumpToLetter"
-+    />
-+
-     <Container
-       v-if="expanded"
-       :variant="viewMode == 'list' ? 'default' : 'panel'"
-@@ -121,6 +129,7 @@
-           !(loading && pagedItems.length === 0)
-         "
-         :onLoad="loadNextPage"
-+        :side="params.startsFrom ? 'both' : 'end'"
-         :mode="infiniteScroll ? 'intersect' : 'manual'"
-         :load-more-text="$t('load_more_items')"
-         :empty-text="''"
-@@ -287,6 +296,8 @@
- <script setup lang="ts">
- import type { Component } from "vue";
- 
-+import AlphabetJumpBar from "@/components/AlphabetJumpBar.vue";
-+import { earlierPageParams, NAME_SORT_KEYS } from "@/helpers/alphabet_jump";
- import Container from "@/components/Container.vue";
- import GenreIcon from "@/components/icons/GenreIcon.vue";
- import ListViewSkeleton from "@/components/skeletons/ListViewSkeleton.vue";
-@@ -381,6 +392,10 @@ export interface LoadDataParams {
-   sortBy: string;
-   search: string;
-   genreIds?: number | number[];
-+  // the letter the listing starts at; everything after it is still in the listing
-+  startsFrom?: string;
-+  // its mirror, used with a reversed sortBy to fetch the items above a jump
-+  startsBefore?: string;
-   favoritesOnly?: boolean;
-   albumArtistsFilter?: boolean;
-   libraryOnly?: boolean;
-@@ -433,6 +448,8 @@ export interface Props {
-   emptyMessage?: string;
-   showLibraryOnlyFilter?: boolean;
-   showGenreFilter?: boolean;
-+  showAlphabetJump?: boolean;
-+  pinListingHeader?: boolean;
-   showHideEmptyFilter?: boolean;
-   showHideFullyPlayedFilter?: boolean;
-   allowCollapse?: boolean;
-@@ -486,6 +502,8 @@ const props = withDefaults(defineProps<Props>(), {
-   subtitle: undefined,
-   showLibraryOnlyFilter: false,
-   showGenreFilter: false,
-+  showAlphabetJump: false,
-+  pinListingHeader: false,
-   showHideEmptyFilter: false,
-   showHideFullyPlayedFilter: false,
-   extraMenuItems: undefined,
-@@ -556,11 +573,14 @@ const params = ref<LoadDataParams>({
-   search: "",
-   libraryOnly: false,
-   genreIds: undefined,
-+  startsFrom: undefined,
-+  startsBefore: undefined,
- });
- const viewMode = ref("list");
- const showSearch = ref(false);
- const searchHasFocus = ref(false);
- const searchInputRef = ref<InstanceType<typeof SearchInput>>();
-+const jumpBarRef = ref<InstanceType<typeof AlphabetJumpBar>>();
- const listingMediaType = computed(() => MEDIA_TYPE_BY_ITEMTYPE[props.itemtype]);
- const searchLabel = computed(() => {
-   const mediaType = listingMediaType.value;
-@@ -938,6 +958,26 @@ const changeSort = function (sort_key?: string) {
-   loadData(undefined, undefined, true);
- };
- 
-+// A letter is only meaningful while the listing is in name order: sorted by date added
-+// or play count, "from K onwards" would scatter matching items through the listing rather
-+// than starting it somewhere. The strip stays out of the way for those sorts.
-+const alphabetJumpAvailable = computed(
-+  () => props.showAlphabetJump && NAME_SORT_KEYS.includes(params.value.sortBy),
-+);
-+
-+// The letter the strip marks. The listing runs from here to the end of the library, so
-+// this is where it begins rather than where the scroll happens to be; "#" is the top.
-+const activeJumpLetter = computed(() =>
-+  params.value.startsFrom ? params.value.startsFrom.toUpperCase() : "#",
-+);
-+
-+const jumpToLetter = function (letter: string | undefined) {
-+  params.value.startsFrom = letter;
-+  earlierOffset.value = 0;
-+  earliestReached.value = false;
-+  loadData(undefined, undefined, true);
-+};
-+
- const changeAlbumTypeFilter = function (albumType: string) {
-   if (params.value.albumType?.includes(albumType))
-     params.value.albumType = params.value.albumType?.filter(
-@@ -1010,11 +1050,72 @@ const redirectSearch = function () {
-   });
- };
- 
-+// How far back up out of a jump the listing has already walked, and whether it has
-+// reached the top. Counted separately from params.offset, which only ever runs forward.
-+const earlierOffset = ref(0);
-+const earliestReached = ref(false);
-+
-+/**
-+ * Load the page of items immediately before the ones on screen and put it above them.
-+ *
-+ * A jump asks the server for "this letter onwards", so there is nothing above the first
-+ * item to page into. Asking for "before this letter" with the ordering reversed gives the
-+ * items that precede it, nearest first; reversed back, that is the run to prepend.
-+ */
-+const loadEarlierPage = async function (): Promise<boolean> {
-+  const loadPagedData = props.loadPagedData;
-+  const startsFrom = params.value.startsFrom;
-+  if (!loadPagedData || !startsFrom || earliestReached.value) return false;
-+
-+  const earlier = await loadPagedData(
-+    earlierPageParams(
-+      { ...params.value, limit: props.limit },
-+      earlierOffset.value,
-+    ),
-+  );
-+
-+  if (earlier.length < props.limit) earliestReached.value = true;
-+  if (!earlier.length) return false;
-+  earlierOffset.value += earlier.length;
-+
-+  // the page arrived nearest-first because the ordering was reversed to fetch it
-+  const scroller = scrollParent();
-+  const before = scroller ? scroller.scrollHeight : 0;
-+  pagedItems.value.unshift(...earlier.reverse());
-+  // the listing grew above the viewport, so hold the reader where they were. Vuetify does
-+  // this itself, but only when it is the scrolling element - here the page scrolls instead
-+  await nextTick();
-+  if (scroller) scroller.scrollTop += scroller.scrollHeight - before;
-+  return true;
-+};
-+
-+/** Return the element that actually scrolls this listing, if there is one. */
-+const scrollParent = function (): HTMLElement | null {
-+  let el: HTMLElement | null = jumpBarRef.value?.$el?.parentElement ?? null;
-+  while (el) {
-+    const overflow = getComputedStyle(el).overflowY;
-+    if (
-+      (overflow === "auto" || overflow === "scroll") &&
-+      el.scrollHeight > el.clientHeight
-+    ) {
-+      return el;
-+    }
-+    el = el.parentElement;
-+  }
-+  return document.scrollingElement as HTMLElement | null;
-+};
-+
- const loadNextPage = async function ({
-+  side,
-   done,
- }: {
-+  side: "start" | "end" | "both";
-   done: (status: "ok" | "empty" | "loading" | "error") => void;
- }) {
-+  if (side === "start") {
-+    done((await loadEarlierPage()) ? "ok" : "empty");
-+    return;
-+  }
-   if (allItemsReceived.value) {
-     done("empty");
-     return;
-@@ -1035,7 +1136,7 @@ const loadAllItems = async function () {
-     // the paging can outlast the listing, so stop fetching once it is gone
-     if (unmounted) return;
- 
--    await loadNextPage({ done: function () {} });
-+    await loadNextPage({ side: "end", done: function () {} });
-   }
- };
- 
-@@ -1068,6 +1169,7 @@ const hasActiveFilters = computed(() => {
-     (!props.requireProviderSelection && p.provider && p.provider.length > 0) ||
-     (p.albumType && p.albumType.length > 0) ||
-     genreActive ||
-+    Boolean(p.startsFrom) ||
-     // hide-empty genres filter: true (hide empty) and null (defaults only)
-     // both narrow the result; false/undefined means "show all"
-     p.hideEmptyFilter === true ||
-diff --git a/src/helpers/alphabet_jump.ts b/src/helpers/alphabet_jump.ts
-new file mode 100644
-index 0000000..447e4bb
---- /dev/null
-+++ b/src/helpers/alphabet_jump.ts
-@@ -0,0 +1,48 @@
-+/** Helpers for the A-Z strip that jumps a long library listing to a letter. */
-+
-+/** The sort keys a first letter means anything under; any other order scatters them. */
-+export const NAME_SORT_KEYS = [
-+  "name",
-+  "name_desc",
-+  "sort_name",
-+  "sort_name_desc",
-+];
-+
-+/**
-+ * Return the same sort key in the opposite direction.
-+ *
-+ * :param sortBy: The sort key the listing is using.
-+ */
-+export function reverseSortKey(sortBy: string): string {
-+  return sortBy.endsWith("_desc")
-+    ? sortBy.slice(0, -"_desc".length)
-+    : `${sortBy}_desc`;
-+}
-+
-+/**
-+ * Return the listing arguments that fetch the page above a jump.
-+ *
-+ * A jump asks for "this letter onwards", so there is nothing above the first item to page
-+ * into. Asking for "before this letter" with the ordering reversed walks backwards from
-+ * it instead, a page at a time, nearest first.
-+ *
-+ * :param params: The listing's current arguments, including the letter it jumped to.
-+ * :param earlierOffset: How many items above the jump have already been fetched.
-+ */
-+export function earlierPageParams<
-+  T extends {
-+    sortBy: string;
-+    startsFrom?: string;
-+    startsBefore?: string;
-+    offset: number;
-+    limit: number;
-+  },
-+>(params: T, earlierOffset: number): T {
-+  return {
-+    ...params,
-+    startsFrom: undefined,
-+    startsBefore: params.startsFrom,
-+    sortBy: reverseSortKey(params.sortBy),
-+    offset: earlierOffset,
-+  };
-+}
 diff --git a/src/plugins/api/index.ts b/src/plugins/api/index.ts
-index 16edcc5..d1a7900 100644
+index 197a4f7512dba926b037bea419319ba1a58fdda2..bf163905dbcfc02c80e6acccf45f7768b46fe488 100644
 --- a/src/plugins/api/index.ts
 +++ b/src/plugins/api/index.ts
-@@ -512,6 +512,8 @@ export class MusicAssistantApi {
-     order_by?: string,
-     provider?: string | string[],
-     genre?: number | number[],
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<Track[]> {
-     return this.sendCommand("music/tracks/library_items", {
-       favorite,
-@@ -521,6 +523,8 @@ export class MusicAssistantApi {
-       order_by,
-       provider,
-       genre,
-+      starts_from,
-+      starts_before,
-     });
-   }
+@@ -160,6 +160,9 @@ export interface LetterIndexFilters {
+   album_artists_only?: boolean;
+   album_types?: Array<AlbumType | string>;
+   artist_type?: ArtistType;
++  collapse_collections?: boolean;
++  hide_empty?: boolean;
++  content_type?: string;
+ }
  
-@@ -661,6 +665,8 @@ export class MusicAssistantApi {
-     provider?: string | string[],
-     genre?: number | number[],
-     artist_type?: ArtistType,
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<Artist[]> {
-     return this.sendCommand("music/artists/library_items", {
-       favorite,
-@@ -672,6 +678,8 @@ export class MusicAssistantApi {
-       provider,
-       genre,
-       artist_type,
-+      starts_from,
-+      starts_before,
-     });
-   }
- 
-@@ -787,6 +795,8 @@ export class MusicAssistantApi {
-     album_types?: Array<AlbumType | string>,
-     provider?: string | string[],
-     genre?: number | number[],
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<Album[]> {
-     return this.sendCommand("music/albums/library_items", {
-       favorite,
-@@ -797,6 +807,8 @@ export class MusicAssistantApi {
-       album_types,
-       provider,
-       genre,
-+      starts_from,
-+      starts_before,
-     });
-   }
- 
-@@ -850,6 +862,8 @@ export class MusicAssistantApi {
-     order_by?: string,
-     provider?: string | string[],
-     genre?: number | number[],
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<Playlist[]> {
-     return this.sendCommand("music/playlists/library_items", {
-       favorite,
-@@ -859,6 +873,8 @@ export class MusicAssistantApi {
-       order_by,
-       provider,
-       genre,
-+      starts_from,
-+      starts_before,
-     });
-   }
- 
-@@ -1057,6 +1073,8 @@ export class MusicAssistantApi {
-     order_by?: string,
-     provider?: string | string[],
-     genre?: number | number[],
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<Radio[]> {
-     return this.sendCommand("music/radios/library_items", {
-       favorite,
-@@ -1066,6 +1084,8 @@ export class MusicAssistantApi {
-       order_by,
-       provider,
-       genre,
-+      starts_from,
-+      starts_before,
-     });
-   }
- 
-@@ -1119,6 +1139,8 @@ export class MusicAssistantApi {
-     provider?: string | string[],
-     genre?: number | number[],
-     collapse_collections?: boolean,
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<(Audiobook | MediaCollection<Audiobook>)[]> {
-     return this.sendCommand("music/audiobooks/library_items", {
-       favorite,
-@@ -1129,6 +1151,8 @@ export class MusicAssistantApi {
-       provider,
-       genre,
-       collapse_collections,
-+      starts_from,
-+      starts_before,
-     });
-   }
- 
-@@ -1179,6 +1203,8 @@ export class MusicAssistantApi {
-     order_by?: string,
-     provider?: string | string[],
-     genre?: number | number[],
-+    starts_from?: string,
-+    starts_before?: string,
-   ): Promise<Podcast[]> {
-     return this.sendCommand("music/podcasts/library_items", {
-       favorite,
-@@ -1188,6 +1214,8 @@ export class MusicAssistantApi {
-       order_by,
-       provider,
-       genre,
-+      starts_from,
-+      starts_before,
-     });
-   }
- 
-@@ -1208,6 +1236,8 @@ export class MusicAssistantApi {
-     opts: {
-       favorite?: boolean;
-       search?: string;
-+      starts_from?: string;
-+      starts_before?: string;
-       limit?: number;
-       offset?: number;
-       order_by?: string;
-diff --git a/src/translations/en.json b/src/translations/en.json
-index a00432b..01077fd 100644
---- a/src/translations/en.json
-+++ b/src/translations/en.json
-@@ -889,6 +889,7 @@
-         "hide_empty_genres": "Hide empty genres",
-         "show_empty_genres": "Show empty genres",
-         "filter_genre": "Filter by genre",
-+        "jump_to_letter": "Jump to a letter",
-         "show_only_default_genres": "Show only default genres",
-         "show_all_genres": "Show all genres",
-         "filter_hide_fully_played": "Hide fully-played episodes",
-diff --git a/src/views/LibraryAlbums.vue b/src/views/LibraryAlbums.vue
-index 5df1001..081205b 100644
---- a/src/views/LibraryAlbums.vue
-+++ b/src/views/LibraryAlbums.vue
-@@ -6,6 +6,7 @@
-     :show-favorites-only-filter="true"
-     :load-paged-data="loadItems"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
-     :update-available="updateAvailable"
-     :title="$t('albums')"
-     :allow-key-hooks="true"
-@@ -84,10 +85,19 @@ const loadItems = async function (params: LoadDataParams) {
-     params.albumType,
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
- 
- const setTotals = async function (params: LoadDataParams) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   if (!params.favoritesOnly && !params.albumType && !params.provider) {
-     total.value = store.libraryAlbumsCount;
-     return;
-diff --git a/src/views/LibraryArtists.vue b/src/views/LibraryArtists.vue
-index 235421f..7604dd2 100644
---- a/src/views/LibraryArtists.vue
-+++ b/src/views/LibraryArtists.vue
-@@ -12,6 +12,7 @@
-     :show-search-button="true"
-     :show-genre-filter="true"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
-     :icon="ArtistIcon"
-     :restore-state="true"
-     :total="total"
-@@ -65,10 +66,19 @@ const loadItems = async function (params: LoadDataParams) {
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-     ArtistType.SINGER,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
- 
- const setTotals = async function (params: LoadDataParams) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   // When provider filter is active, we can't get accurate count from the count endpoint
-   // The total will be determined by the actual results returned
-   if (params.provider && params.provider.length > 0) {
+ export enum ConnectionState {
+@@ -703,7 +706,9 @@ export class MusicAssistantApi {
+    * the same filters as its listing. Empty for any other sort or a search.
+    */
+   public getLibraryLetterIndex(
+-    media: "artists" | "albums" | "tracks",
++    media:
++      | "artists" | "albums" | "tracks" | "audiobooks"
++      | "genres" | "playlists" | "podcasts" | "radios",
+     filters: LetterIndexFilters,
+   ): Promise<LetterIndexEntry[]> {
+     return this.sendCommand(`music/${media}/letter_index`, { ...filters });
 diff --git a/src/views/LibraryAudiobooks.vue b/src/views/LibraryAudiobooks.vue
-index b60ddfc..9b1936d 100644
+index 010dd7eb99fdf710bede11fe863faf0f3fa6ba9d..3782008cde21308f53c8eca4b54528de46ffbd80 100644
 --- a/src/views/LibraryAudiobooks.vue
 +++ b/src/views/LibraryAudiobooks.vue
-@@ -8,6 +8,7 @@
+@@ -7,6 +7,7 @@
+     :show-provider="true"
+     :show-favorites-only-filter="true"
      :load-paged-data="loadItems"
++    :load-letter-index="loadLetterIndex"
      :show-library="true"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
-     :update-available="updateAvailable"
-     :title="$t('audiobooks')"
-     :allow-key-hooks="true"
-@@ -76,6 +77,8 @@ const loadItems = async function (params: LoadDataParams) {
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-     params.collapseCollections,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
+     :sort-listing="ListingType.LIBRARY_AUDIOBOOKS"
+     library-toolbar
+@@ -62,6 +63,17 @@ const { total, setTotal, loadTotal } = useListingTotal(
+ );
+ const supportedArtistTypes = ref<ArtistType[]>([]);
  
-@@ -96,6 +99,8 @@ const loadItemsAuthorsNarrators = async (
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-     artistType,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
- 
-@@ -109,6 +114,13 @@ const setTotals = async function (
-   params: LoadDataParams,
-   artistType?: ArtistType,
- ) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   // When provider filter is active, we can't get accurate count from the count endpoint
-   // The total will be determined by the actual results returned
-   if (params.provider && params.provider.length > 0) {
++const loadLetterIndex = (params: LoadDataParams) =>
++  api.getLibraryLetterIndex("audiobooks", {
++    favorite: params.favoritesOnly || undefined,
++    search: params.search,
++    sort_field: params.sortField,
++    sort_direction: params.sortDirection,
++    provider: params.provider?.length ? params.provider : undefined,
++    genre: params.genreIds,
++    collapse_collections: params.collapseCollections,
++  });
++
+ const loadItems = async function (params: LoadDataParams) {
+   updateAvailable.value = false;
+   // the count only changes with the filters, and those start over from the
 diff --git a/src/views/LibraryGenres.vue b/src/views/LibraryGenres.vue
-index ae8eec5..eaa2c87 100644
+index e4ac04e3029dd1b04bcc778a990d7515da518e19..b975bdcae52fc6fa01648300d6adb2fbb4853bf3 100644
 --- a/src/views/LibraryGenres.vue
 +++ b/src/views/LibraryGenres.vue
-@@ -19,6 +19,7 @@
-     :allow-collapse="true"
-     :hide-on-empty="false"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
+@@ -23,6 +23,7 @@
      :limit="50"
      :infinite-scroll="false"
      :load-paged-data="section.load"
-@@ -70,6 +71,8 @@ const loadSection = (contentType: MediaType | "music") => {
-       content_type: contentType,
-       favorite: params.favoritesOnly || undefined,
-       search: params.search,
-+      starts_from: params.startsFrom,
-+      starts_before: params.startsBefore,
-       limit: params.limit,
-       offset: params.offset,
-       order_by: params.sortBy,
-diff --git a/src/views/LibraryPlaylists.vue b/src/views/LibraryPlaylists.vue
-index 9505316..40bdc3a 100644
---- a/src/views/LibraryPlaylists.vue
-+++ b/src/views/LibraryPlaylists.vue
-@@ -9,6 +9,7 @@
-     :load-paged-data="loadItems"
-     :show-library="true"
-     :sort-keys="sortKeys"
-+    :pin-listing-header="true"
-     :update-available="updateAvailable"
-     :title="$t('playlists')"
-     :allow-key-hooks="true"
-@@ -79,10 +80,19 @@ const loadItems = async function (params: LoadDataParams) {
-     params.sortBy,
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
++    :load-letter-index="section.loadLetters"
+   />
+   <AddGenreDialog v-model="showAddGenreDialog" @success="handleGenreAdded" />
+ </template>
+@@ -73,24 +74,37 @@ const loadSection = (contentType: MediaType | "music") => {
+   };
  };
  
- const setTotals = async function (params: LoadDataParams) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   if (!params.favoritesOnly && !params.provider) {
-     total.value = store.libraryPlaylistsCount;
-     return;
++const loadLetters = (contentType: string) => (params: LoadDataParams) =>
++  api.getLibraryLetterIndex("genres", {
++    content_type: contentType,
++    favorite: params.favoritesOnly || undefined,
++    search: params.search,
++    sort_field: params.sortField,
++    sort_direction: params.sortDirection,
++    hide_empty: params.hideEmptyFilter,
++  });
++
+ const sections = [
+   {
+     key: "music",
+     label: "genre_content_type.music",
+     icon: genreContentTypeIcon(null),
+     load: loadSection("music"),
++    loadLetters: loadLetters("music"),
+   },
+   {
+     key: "podcasts",
+     label: "genre_content_type.podcasts",
+     icon: genreContentTypeIcon(MediaType.PODCAST),
+     load: loadSection(MediaType.PODCAST),
++    loadLetters: loadLetters(MediaType.PODCAST),
+   },
+   {
+     key: "audiobooks",
+     label: "genre_content_type.audiobooks",
+     icon: genreContentTypeIcon(MediaType.AUDIOBOOK),
+     load: loadSection(MediaType.AUDIOBOOK),
++    loadLetters: loadLetters(MediaType.AUDIOBOOK),
+   },
+ ];
+ 
 diff --git a/src/views/LibraryPodcasts.vue b/src/views/LibraryPodcasts.vue
-index 7afe3d2..c3e4f7b 100644
+index a0f5649a99988a9fcb3222b7c771de06b6c08b5e..f92a73984ec49ea55778cdebeb162bfda4d81e98 100644
 --- a/src/views/LibraryPodcasts.vue
 +++ b/src/views/LibraryPodcasts.vue
-@@ -8,6 +8,7 @@
+@@ -7,6 +7,7 @@
+     :show-provider="true"
+     :show-favorites-only-filter="true"
      :load-paged-data="loadItems"
++    :load-letter-index="loadLetterIndex"
      :show-library="true"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
-     :update-available="updateAvailable"
-     :title="$t('podcasts')"
-     :allow-key-hooks="true"
-@@ -62,10 +63,19 @@ const loadItems = async function (params: LoadDataParams) {
-     params.sortBy,
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
+     :sort-listing="ListingType.LIBRARY_PODCASTS"
+     library-toolbar
+@@ -88,6 +89,16 @@ const extraMenuItems = computed<ToolBarMenuItem[]>(() => {
+   ];
+ });
  
- const setTotals = async function (params: LoadDataParams) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   if (!params.favoritesOnly && !params.provider) {
-     total.value = store.libraryPodcastsCount;
-     return;
++const loadLetterIndex = (params: LoadDataParams) =>
++  api.getLibraryLetterIndex("podcasts", {
++    favorite: params.favoritesOnly || undefined,
++    search: params.search,
++    sort_field: params.sortField,
++    sort_direction: params.sortDirection,
++    provider: params.provider?.length ? params.provider : undefined,
++    genre: params.genreIds,
++  });
++
+ const loadItems = async function (params: LoadDataParams) {
+   updateAvailable.value = false;
+   // the count only changes with the filters, and those start over from the
 diff --git a/src/views/LibraryRadios.vue b/src/views/LibraryRadios.vue
-index 6e27292..ecd928b 100644
+index 3651b21df52b29d43f5bbb1398d3583a48b35472..a945ef07d40de60fe0506d154e578a6032a27d20 100644
 --- a/src/views/LibraryRadios.vue
 +++ b/src/views/LibraryRadios.vue
 @@ -8,6 +8,7 @@
+     :show-provider="false"
      :show-favorites-only-filter="true"
      :load-paged-data="loadItems"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
++    :load-letter-index="loadLetterIndex"
+     :sort-listing="ListingType.LIBRARY_RADIOS"
+     library-toolbar
      :update-available="updateAvailable"
-     :title="$t('radios')"
-     :show-search-button="true"
-@@ -47,11 +48,9 @@ const sortKeys = [
-   "name",
-   "name_desc",
--  "sort_name",
--  "sort_name_desc",
-   "timestamp_added",
-   "timestamp_added_desc",
-   "last_played",
-   "last_played_desc",
-   "play_count",
-   "play_count_desc",
- ];
-@@ -111,10 +112,19 @@ const loadItems = async function (params: LoadDataParams) {
-     params.sortBy,
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
- 
- const setTotals = async function (params: LoadDataParams) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   if (!params.favoritesOnly && !params.provider) {
-     total.value = store.libraryRadiosCount;
-     return;
-diff --git a/src/views/LibraryTracks.vue b/src/views/LibraryTracks.vue
-index c688af3..83e2998 100644
---- a/src/views/LibraryTracks.vue
-+++ b/src/views/LibraryTracks.vue
-@@ -8,6 +8,7 @@
-     :show-track-number="false"
-     :load-paged-data="loadItems"
-     :sort-keys="sortKeys"
-+    :pin-listing-header="true"
-     :show-album="true"
-     :update-available="updateAvailable"
-     :title="$t('tracks')"
-@@ -118,10 +119,19 @@ const loadItems = async function (params: LoadDataParams) {
-     params.sortBy,
-     params.provider && params.provider.length > 0 ? params.provider : undefined,
-     params.genreIds,
-+    params.startsFrom,
-+    params.startsBefore,
-   );
- };
- 
- const setTotals = async function (params: LoadDataParams) {
-+  // the count endpoints take no first letter, so a letter-filtered listing has no
-+  // knowable total - same as the provider filter below. Checked first, or the
-+  // unfiltered store count would be reported for a filtered list.
-+  if (params.startsFrom) {
-+    total.value = undefined;
-+    return;
-+  }
-   if (!params.favoritesOnly && !params.provider) {
-     total.value = store.libraryTracksCount;
-     return;
--- 
-2.43.0
-
-
-From f09a98abc6cf6a4a1bde9d30b85e9770cf0cf4e5 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Thu, 24 Sep 2026 05:33:32 +0000
-Subject: [PATCH 2/3] Follow the scroll with the A-Z strip
-
-The strip marked where the listing began, which stopped being the answer as soon as
-you scrolled: browsing from K into L left K lit.
-
-Every rendered item now carries the bucket it is filed under, and a scroll handler
-asks the document what is sitting just under the strip. One hit test per frame,
-and it does not care that list view recycles its rows while panel view does not -
-it reads what is actually on screen rather than what the listing believes it drew.
-
-Which bucket an item belongs to is worked out in the frontend rather than asked
-for, because it is only used to light up a letter. bucketOf folds accents with NFD,
-which covers the names that actually occur; the transliterations the server also
-does (AE for the ligature, R for the Cyrillic one) are rare enough that a briefly
-wrong highlight costs nothing, and they are wrong only in the highlight, never in
-where a jump lands.
-
-Picking a letter still marks it immediately - the reading is cleared on a jump, so
-the strip follows the click until the next scroll has something to say.
-
-bucketOf is unit-tested. The probe around it is not: jsdom has no layout, so
-elementFromPoint returns nothing there, and the listing's harness does not render
-the scroller the items live in.
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01VpS6zTXcRdworxLZ6Dp1De
----
- src/components/ItemsListing.vue | 76 ++++++++++++++++++++++++++++++---
- src/helpers/alphabet_jump.ts    | 29 +++++++++++++
- 2 files changed, 100 insertions(+), 5 deletions(-)
-
-diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
-index f512953..5d78ff0 100644
---- a/src/components/ItemsListing.vue
-+++ b/src/components/ItemsListing.vue
-@@ -141,6 +141,9 @@
-             v-for="item in pagedItems"
-             :key="item.uri"
-             cols="12"
-+            :data-jump-letter="
-+              alphabetJumpAvailable ? bucketOf(item, params.sortBy) : undefined
-+            "
-             :class="`col-${panelViewItemResponsive($vuetify.display.width)}`"
-           >
-             <PanelviewItem
-@@ -173,6 +176,9 @@
-             v-for="item in pagedItems"
-             :key="item.uri"
-             cols="12"
-+            :data-jump-letter="
-+              alphabetJumpAvailable ? bucketOf(item, params.sortBy) : undefined
-+            "
-             :class="`col-${panelViewItemResponsive($vuetify.display.width)}`"
-           >
-             <PanelviewItemCompact
-@@ -203,6 +209,11 @@
-             </div>
-             <ListviewItem
-               v-else
-+              :data-jump-letter="
-+                alphabetJumpAvailable
-+                  ? bucketOf(item, params.sortBy)
-+                  : undefined
-+              "
-               :item="item"
-               :album-track-view="itemtype === 'albumtracks'"
-               :show-track-number="showTrackNumber"
-@@ -297,7 +308,12 @@
- import type { Component } from "vue";
- 
- import AlphabetJumpBar from "@/components/AlphabetJumpBar.vue";
--import { earlierPageParams, NAME_SORT_KEYS } from "@/helpers/alphabet_jump";
-+import {
-+  bucketOf,
-+  earlierPageParams,
-+  NAME_SORT_KEYS,
-+  TOP_BUCKET,
-+} from "@/helpers/alphabet_jump";
- import Container from "@/components/Container.vue";
- import GenreIcon from "@/components/icons/GenreIcon.vue";
- import ListViewSkeleton from "@/components/skeletons/ListViewSkeleton.vue";
-@@ -965,16 +981,58 @@ const alphabetJumpAvailable = computed(
-   () => props.showAlphabetJump && NAME_SORT_KEYS.includes(params.value.sortBy),
- );
- 
--// The letter the strip marks. The listing runs from here to the end of the library, so
--// this is where it begins rather than where the scroll happens to be; "#" is the top.
--const activeJumpLetter = computed(() =>
--  params.value.startsFrom ? params.value.startsFrom.toUpperCase() : "#",
-+// The bucket of whatever item is currently under the strip, once the listing has been
-+// scrolled. Until then there is nothing to read, and the strip marks where the listing
-+// begins instead.
-+const scrolledToLetter = ref<string>();
-+
-+const activeJumpLetter = computed(
-+  () =>
-+    scrolledToLetter.value ??
-+    (params.value.startsFrom
-+      ? params.value.startsFrom.toUpperCase()
-+      : TOP_BUCKET),
- );
- 
-+/**
-+ * Read the bucket of the item sitting just under the strip.
-+ *
-+ * Asking the document what is at a point beats tracking the items themselves: it costs one
-+ * hit test, it does not care that list view recycles its rows while panel view does not,
-+ * and it reads what is actually on screen rather than what the listing believes it drew.
-+ */
-+const readLetterUnderStrip = function () {
-+  const strip = jumpBarRef.value?.$el as HTMLElement | undefined;
-+  if (!strip) return;
-+  const bounds = strip.getBoundingClientRect();
-+  const probed = document.elementFromPoint(
-+    bounds.left + bounds.width / 2,
-+    bounds.bottom + 4,
-+  );
-+  const letter = probed
-+    ?.closest("[data-jump-letter]")
-+    ?.getAttribute("data-jump-letter");
-+  // nothing under the strip just now (a gap, or a page still loading): keep the last
-+  // reading rather than flicking back to wherever the listing started
-+  if (letter) scrolledToLetter.value = letter;
-+};
-+
-+let letterProbeQueued = false;
-+const onScrollProbeLetter = function () {
-+  if (letterProbeQueued) return;
-+  letterProbeQueued = true;
-+  requestAnimationFrame(() => {
-+    letterProbeQueued = false;
-+    readLetterUnderStrip();
-+  });
-+};
-+
- const jumpToLetter = function (letter: string | undefined) {
-   params.value.startsFrom = letter;
-   earlierOffset.value = 0;
-   earliestReached.value = false;
-+  // the letter just picked marks the strip until the next scroll says otherwise
-+  scrolledToLetter.value = undefined;
-   loadData(undefined, undefined, true);
- };
- 
-@@ -2038,8 +2096,16 @@ const clearSelection = () => {
- // working for is already gone.
- let unmounted = false;
- 
-+// capture, so a listing that scrolls inside a container is followed as well as one that
-+// scrolls the page
-+window.addEventListener("scroll", onScrollProbeLetter, {
-+  passive: true,
-+  capture: true,
-+});
-+
- onBeforeUnmount(() => {
-   unmounted = true;
-+  window.removeEventListener("scroll", onScrollProbeLetter, { capture: true });
-   eventbus.off("clearSelection", clearSelection);
-   _unsubscribeMediaEvents?.();
+@@ -101,6 +102,16 @@ onMounted(() => {
+   onBeforeUnmount(unsubSync);
  });
-diff --git a/src/helpers/alphabet_jump.ts b/src/helpers/alphabet_jump.ts
-index 447e4bb..77da13b 100644
---- a/src/helpers/alphabet_jump.ts
-+++ b/src/helpers/alphabet_jump.ts
-@@ -1,5 +1,8 @@
- /** Helpers for the A-Z strip that jumps a long library listing to a letter. */
  
-+/** The strip's leading bucket: the top of the listing, where the unlettered names sort. */
-+export const TOP_BUCKET = "#";
++const loadLetterIndex = (params: LoadDataParams) =>
++  api.getLibraryLetterIndex("radios", {
++    favorite: params.favoritesOnly || undefined,
++    search: params.search,
++    sort_field: params.sortField,
++    sort_direction: params.sortDirection,
++    provider: params.provider?.length ? params.provider : undefined,
++    genre: params.genreIds,
++  });
 +
- /** The sort keys a first letter means anything under; any other order scatters them. */
- export const NAME_SORT_KEYS = [
-   "name",
-@@ -46,3 +49,29 @@ export function earlierPageParams<
-     offset: earlierOffset,
-   };
- }
-+
-+/**
-+ * Return the strip bucket an item is filed under.
-+ *
-+ * Only used to light up the strip as the listing scrolls, so it mirrors the server's
-+ * normalisation rather than reproducing it: NFD folds the accents that actually occur in
-+ * names, while the transliterations the server also does (AE for the ligature, R for the
-+ * Cyrillic one) are rare enough that a briefly wrong highlight costs nothing.
-+ *
-+ * :param item: The media item to file.
-+ * :param sortBy: The sort key the listing is using, which decides which name is read.
-+ */
-+export function bucketOf(
-+  item: { name?: string; sort_name?: string },
-+  sortBy: string,
-+): string {
-+  const usesPlainName = sortBy === "name" || sortBy === "name_desc";
-+  const source = usesPlainName ? item.name : (item.sort_name ?? item.name);
-+  const normalised = (source ?? "")
-+    .normalize("NFD")
-+    .replace(/\p{Diacritic}/gu, "")
-+    .toLowerCase()
-+    .replace(/[^a-z0-9]/g, "");
-+  const first = normalised.charAt(0);
-+  return first >= "a" && first <= "z" ? first.toUpperCase() : TOP_BUCKET;
-+}
--- 
-2.43.0
-
-
-From fe6cc69a15e29ba3008b829219cfd7d7fe8f7f9a Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Thu, 24 Sep 2026 06:34:27 +0000
-Subject: [PATCH 3/3] Send the listing back to the top when a letter is picked,
- and pin its header
-
-Picking a letter replaced the listing's contents but left the reader at their
-old scroll offset, so a jump to R landed somewhere in T. Scroll the listing
-back under them once the new page is in. A jump also overtakes any earlier
-page still in flight for the letter being left, whose items would otherwise be
-prepended onto the new listing.
-
-The strip pinned itself while the toolbar above it scrolled away, leaving
-search and the filter menu a scroll from the top. The listings that carry a
-strip, along with views that opt in, keep their whole header with the reader.
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01VpS6zTXcRdworxLZ6Dp1De
----
- src/components/ItemsListing.vue | 58 +++++++++++++++++++++++++++++++++-----
- 1 file changed, 55 insertions(+), 3 deletions(-)
-
-diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
-index 5d78ff0..3372403 100644
---- a/src/components/ItemsListing.vue
-+++ b/src/components/ItemsListing.vue
-@@ -1,4 +1,14 @@
- <!-- eslint-disable vue/no-v-for-template-key-on-child -->
- <template>
--  <section v-if="!(hideOnEmpty && pagedItems.length == 0 && !hasActiveFilters)">
-+  <section
-+    v-if="!(hideOnEmpty && pagedItems.length == 0 && !hasActiveFilters)"
-+    ref="listingRef"
-+  >
-+    <div
-+      class="listing-header"
-+      :class="{
-+        'listing-header--pinned':
-+          (alphabetJumpAvailable || props.pinListingHeader) && expanded,
-+      }"
-+    >
-     <!-- eslint-disable vue/no-template-shadow -->
-@@ -94,1 +101,2 @@
-+    </div>
-     <Container
-@@ -597,6 +628,7 @@ const showSearch = ref(false);
- const searchHasFocus = ref(false);
- const searchInputRef = ref<InstanceType<typeof SearchInput>>();
- const jumpBarRef = ref<InstanceType<typeof AlphabetJumpBar>>();
-+const listingRef = ref<HTMLElement>();
- const listingMediaType = computed(() => MEDIA_TYPE_BY_ITEMTYPE[props.itemtype]);
- const searchLabel = computed(() => {
-   const mediaType = listingMediaType.value;
-@@ -1027,13 +1036,35 @@ const onScrollProbeLetter = function () {
-   });
- };
- 
--const jumpToLetter = function (letter: string | undefined) {
-+const jumpToLetter = async function (letter: string | undefined) {
-   params.value.startsFrom = letter;
-   earlierOffset.value = 0;
-   earliestReached.value = false;
-+  // an earlier page may still be in flight for the letter we are leaving; its items
-+  // would land on top of the new listing, so let it know it has been overtaken
-+  jumpGeneration += 1;
-   // the letter just picked marks the strip until the next scroll says otherwise
-   scrolledToLetter.value = undefined;
--  loadData(undefined, undefined, true);
-+  await loadData(undefined, undefined, true);
-+  // the listing was replaced under a reader who is somewhere down the old one: without
-+  // this they keep their offset and land in the middle of the letter they picked
-+  await nextTick();
-+  scrollListingIntoView();
-+};
-+
-+/** Bring the top of the listing back under the reader after its contents were replaced. */
-+const scrollListingIntoView = function () {
-+  const scroller = scrollParent();
-+  const listing = listingRef.value;
-+  if (!scroller || !listing) return;
-+  // The root scroller's rect may move with the document; for it, the viewport top is 0.
-+  const isDocumentScroller =
-+    scroller === document.scrollingElement ||
-+    scroller === document.documentElement ||
-+    scroller === document.body;
-+  const scrollportTop = isDocumentScroller ? 0 : scroller.getBoundingClientRect().top;
-+  const offset = listing.getBoundingClientRect().top - scrollportTop;
-+  if (offset) scroller.scrollTop += offset;
- };
- 
- const changeAlbumTypeFilter = function (albumType: string) {
-@@ -1112,6 +1138,8 @@ const redirectSearch = function () {
- // reached the top. Counted separately from params.offset, which only ever runs forward.
- const earlierOffset = ref(0);
- const earliestReached = ref(false);
-+// bumped by every jump, so a page fetched for the previous letter can tell it is stale
-+let jumpGeneration = 0;
- 
- /**
-  * Load the page of items immediately before the ones on screen and put it above them.
-@@ -1125,12 +1153,15 @@ const loadEarlierPage = async function (): Promise<boolean> {
-   const startsFrom = params.value.startsFrom;
-   if (!loadPagedData || !startsFrom || earliestReached.value) return false;
- 
-+  const generation = jumpGeneration;
-   const earlier = await loadPagedData(
-     earlierPageParams(
-       { ...params.value, limit: props.limit },
-       earlierOffset.value,
-     ),
-   );
-+  // a jump landed while this was in flight: these items belong to the letter we left
-+  if (generation !== jumpGeneration) return false;
- 
-   if (earlier.length < props.limit) earliestReached.value = true;
-   if (!earlier.length) return false;
-@@ -2398,6 +2429,21 @@ async function selectEveryItem() {
- </script>
- 
- <style scoped>
-+/* The A-Z listings and views that opt in keep their whole header with the reader, so
-+   title, search and filters stay one click away instead of requiring a scroll to top. */
-+.listing-header--pinned {
-+  position: sticky;
-+  top: 0;
-+  z-index: 3;
-+  background-color: rgb(var(--v-theme-surface));
-+}
-+
-+/* the strip pins itself when it stands alone; inside a pinned header it is already
-+   carried along, and its own sticky would lift it over the toolbar */
-+.listing-header--pinned :deep(.alphabet-jump-bar) {
-+  position: static;
-+}
-+
- .listing-search-slot {
-   --listing-search-width: clamp(0px, calc(100vw - 560px), 280px);
-   display: flex;
--- 
-2.43.0
-
-From 0000000000000000000000000000000000000004 Mon Sep 17 00:00:00 2001
-From: Music Assistant Patch Maintainer <patches@local>
-Date: Fri, 25 Sep 2026 12:00:00 +0300
-Subject: [PATCH 4/4] Render jumped list views without virtualization
-
-List-mode views virtualize rows inside the infinite-scroll container. After a
-letter jump, that prevents the start sentinel from seeing the real top and makes
-prepended rows invisible to document-height scroll compensation. Render those
-rows in normal flow only while a letter boundary is active.
----
- src/components/ItemsListing.vue | 36 ++++++++++++++++++++++++++++++++++++
- 1 file changed, 36 insertions(+)
-
-diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
---- a/src/components/ItemsListing.vue
-+++ b/src/components/ItemsListing.vue
-@@ -208,7 +208,7 @@
- 
-         <!-- list view -->
-         <v-virtual-scroll
--          v-if="viewMode == 'list'"
-+          v-if="viewMode == 'list' && !params.startsFrom"
-           :item-height="70"
-           height="100%"
-           :items="listDisplayItems"
-@@ -246,6 +246,42 @@
-             />
-           </template>
-         </v-virtual-scroll>
-+        <!-- Keep jumped list rows in document flow so the start sentinel can observe
-+             them and prepending a page has a measurable scroll height. -->
-+        <div v-else-if="viewMode == 'list'">
-+          <template
-+            v-for="(item, index) in listDisplayItems"
-+            :key="'isDiscHeader' in item ? `disc-${item.disc}-${index}` : item.uri"
-+          >
-+            <div v-if="'isDiscHeader' in item" class="disc-header">
-+              {{ $t("disc", { number: item.disc }) }}
-+            </div>
-+            <ListviewItem
-+              v-else
-+              :data-jump-letter="
-+                alphabetJumpAvailable ? bucketOf(item, params.sortBy) : undefined
-+              "
-+              :item="item"
-+              :album-track-view="itemtype === 'albumtracks'"
-+              :show-track-number="showTrackNumber"
-+              :show-disc-number="showTrackNumber"
-+              :show-duration="showDuration"
-+              :show-favorite="showFavorite ?? showFavoritesOnlyFilter"
-+              :show-menu="item.is_playable"
-+              :show-provider="showProvider"
-+              :show-album="showAlbum"
-+              :show-checkboxes="showCheckboxes && !isParentDirItem(item)"
-+              :is-selected="isSelected(item)"
-+              :is-available="itemIsAvailable(item)"
-+              :is-playing="isPlaying(item, itemtype)"
-+              :show-details="itemtype.includes('versions')"
-+              :disable-play-button="isPlayActionInProgress"
-+              :parent-item="parentItem"
-+              :sort-by="params.sortBy"
-+              @select="onSelect"
-+            />
-+          </template>
-+        </div>
-       </v-infinite-scroll>
- 
-       <!-- subtle message shown when there are no items to display -->
+ const loadItems = async function (params: LoadDataParams) {
+   updateAvailable.value = false;
+   // the count only changes with the filters, and those start over from the
