@@ -10,25 +10,21 @@ With idle close set to 0 the dashboards no longer follow every player update.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
----
- .../providers/chromecast/dashboard.py         | 26 +++++++++++-----
- .../chromecast/test_dashboard_idle_wiring.py  | 31 +++++++++++++++++++
- .../chromecast/test_dashboard_liveness.py     |  4 ++-
- 3 files changed, 53 insertions(+), 8 deletions(-)
 
 diff --git a/music_assistant/providers/chromecast/dashboard.py b/music_assistant/providers/chromecast/dashboard.py
-index 465d6de..b8fa1c8 100644
+index 635166eb2e04245b6b194162476b356e39553078..372279d615d22941314ee1113ad3f7005192ac54 100644
 --- a/music_assistant/providers/chromecast/dashboard.py
 +++ b/music_assistant/providers/chromecast/dashboard.py
-@@ -3,6 +3,7 @@
- from __future__ import annotations
- 
- import functools
-+from collections.abc import Callable
- from dataclasses import dataclass
- from typing import TYPE_CHECKING, cast
- from uuid import UUID
-@@ -58,6 +59,8 @@ class _ActiveDashboardCast:
+@@ -24,7 +24,7 @@ from .player import ChromecastPlayer
+ if TYPE_CHECKING:
+     import asyncio
+     from collections.abc import Callable
+-
++    
+     from music_assistant_models.event import MassEvent
+     from pychromecast.controllers.receiver import CastStatus
+     from pychromecast.controllers.receiver import CastStatusListener as ReceiverStatusListener
+@@ -62,6 +62,8 @@ class _ActiveDashboardCast:
      loss_timer: asyncio.TimerHandle | None = None
      # which dashboard is showing; only a now-playing one is closed for idle playback
      dashboard: DashboardType | None = None
@@ -37,7 +33,7 @@ index 465d6de..b8fa1c8 100644
  
  
  class ChromecastDashboards:
-@@ -90,8 +93,11 @@ class ChromecastDashboards:
+@@ -94,8 +96,11 @@ class ChromecastDashboards:
          self._idle_closer = IdleDashboardCloser(
              self.mass.loop, self._idle_close_minutes * 60, self._close_idle
          )
@@ -51,7 +47,7 @@ index 465d6de..b8fa1c8 100644
          )
  
      def register(self, uuid: UUID, cast_info: CastInfo) -> None:
-@@ -202,7 +208,10 @@ class ChromecastDashboards:
+@@ -206,7 +211,10 @@ class ChromecastDashboards:
          session_id = chromecast.status.session_id if chromecast.status else None
          listener = _DashboardCastListener(self, device_id)
          self._active_casts[device_id] = _ActiveDashboardCast(
@@ -63,14 +59,12 @@ index 465d6de..b8fa1c8 100644
          )
          self._observe_idle(device_id)
          chromecast.register_status_listener(cast("ReceiverStatusListener", listener))
-@@ -315,16 +324,19 @@ class ChromecastDashboards:
-             chromecast.disconnect(0)
+@@ -327,15 +335,18 @@ class ChromecastDashboards:
  
      def _on_player_event(self, event: MassEvent) -> None:
--        """Re-check idle playback for a player whose device is showing a now-playing dashboard."""
+         """Re-check idle playback for a player whose device is showing a now-playing dashboard."""
 -        if event.object_id and event.object_id in self._active_casts:
 -            self._observe_idle(event.object_id)
-+        """Re-check idle playback for the devices whose now-playing dashboard shows this player."""
 +        if not event.object_id:
 +            return
 +        for device_id, entry in list(self._active_casts.items()):
@@ -88,7 +82,7 @@ index 465d6de..b8fa1c8 100644
          self._idle_closer.observe(device_id, playing=playing)
  
 diff --git a/tests/providers/chromecast/test_dashboard_idle_wiring.py b/tests/providers/chromecast/test_dashboard_idle_wiring.py
-index 8e3d158..61d0f04 100644
+index 8e3d1581139084f53de8826c0f066deffc0dbffc..61d0f042f7ca51943f8858e1dd0ef3825739578b 100644
 --- a/tests/providers/chromecast/test_dashboard_idle_wiring.py
 +++ b/tests/providers/chromecast/test_dashboard_idle_wiring.py
 @@ -120,3 +120,34 @@ async def test_ending_a_session_stops_timing_it() -> None:
@@ -127,7 +121,7 @@ index 8e3d158..61d0f04 100644
 +    dashboards = _make_dashboards(idle_close_minutes=0)
 +    dashboards.mass.subscribe.assert_not_called()
 diff --git a/tests/providers/chromecast/test_dashboard_liveness.py b/tests/providers/chromecast/test_dashboard_liveness.py
-index 0a4b358..6e239f8 100644
+index 2e7b0e92b00be6143b68da5813b36a251cebab25..e2b05fd913920a03ea3bd48d10fdd255db43382c 100644
 --- a/tests/providers/chromecast/test_dashboard_liveness.py
 +++ b/tests/providers/chromecast/test_dashboard_liveness.py
 @@ -16,9 +16,11 @@ from music_assistant.providers.chromecast.dashboard import (
@@ -143,6 +137,3 @@ index 0a4b358..6e239f8 100644
      provider.translation_owner = "provider.chromecast"
      provider.domain = "chromecast"
      provider.mass.closing = False
--- 
-2.43.0
-

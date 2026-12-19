@@ -1,0 +1,75 @@
+Initialize the numbered jump selector before its first watcher; exercise the rendered strip
+
+diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
+index 687087752b98288a420b3bf651573ff94f14272e..6c8a6aa02e2a8baef423afa0694c161504ada239 100644
+--- a/src/components/ItemsListing.vue
++++ b/src/components/ItemsListing.vue
+@@ -1157,6 +1157,19 @@ const rowElement = function (index: number) {
+   );
+ };
+ 
++const pageJumpShown = computed(() =>
++  props.showPageJump && pageJumpAvailable({
++    sortBy: params.value.sortField === SortField.POSITION
++      ? (params.value.sortDirection === SortDirection.DESC ? "position_desc" : "position")
++      : "",
++    search: params.value.search,
++    total: props.total,
++    pageSize: props.limit,
++  }),
++);
++const pageJumpChips = computed(() =>
++  pageJumpShown.value ? pageJumpOffsets(props.total ?? 0, props.limit) : [],
++);
+ const jumpBarVisible = computed(() => showLetterBar.value || pageJumpShown.value);
+ const { topIndex } = useTopListingRow(scroller, listContainer, jumpBarVisible);
+ const letterBar =
+@@ -1184,19 +1197,6 @@ const { jumpToRow, loadAllAbove } = useListingWindow({
+   listing: { baseOffset, loading, isDisposed, loadRow, loadPreviousPage },
+ });
+ 
+-const pageJumpShown = computed(() =>
+-  props.showPageJump && pageJumpAvailable({
+-    sortBy: params.value.sortField === SortField.POSITION
+-      ? params.value.sortDirection === SortDirection.DESC ? "position_desc" : "position"
+-      : "",
+-    search: params.value.search,
+-    total: props.total,
+-    pageSize: props.limit,
+-  }),
+-);
+-const pageJumpChips = computed(() =>
+-  pageJumpShown.value ? pageJumpOffsets(props.total ?? 0, props.limit) : [],
+-);
+ const activePageOffset = computed(() => {
+   const row = topIndex.value ?? 0;
+   return Math.floor((baseOffset.value + row) / props.limit) * props.limit;
+diff --git a/tests/components/ItemsListing.test.ts b/tests/components/ItemsListing.test.ts
+index 9b18a8a3b2ac312075e3eb992193ae2c19d162a3..d516a7ba6268fa1b1df19221a2b9ce772ea99aed 100644
+--- a/tests/components/ItemsListing.test.ts
++++ b/tests/components/ItemsListing.test.ts
+@@ -1,3 +1,4 @@
++import PageJumpBar from "@/components/PageJumpBar.vue";
+ import ItemsListing from "@/components/ItemsListing.vue";
+ import ListingSelectionBar from "@/components/ListingSelectionBar.vue";
+ import LibrarySortControls from "@/components/LibrarySortControls.vue";
+@@ -4370,3 +4371,19 @@ describe("ItemsListing library toolbar", () => {
+     expect(listing.find("empty-stub").exists()).toBe(true);
+   });
+ });
++
++
++it("mounts and shows numbered jumps on a position-sorted long playlist", async () => {
++  mockSubscribe.mockImplementation(events.subscribe);
++  mockSubscribeMulti.mockImplementation(events.subscribeMulti);
++  mockGetSortOptions.mockResolvedValue([
++    { field: SortField.POSITION, supports_direction: true, default_direction: SortDirection.ASC },
++  ]);
++  const listing = mountListingRaw({
++    itemtype: "playlisttracks", path: "playlist.test", limit: 50, total: 130,
++    showPageJump: true, sortListing: ListingType.PLAYLIST_TRACKS,
++    loadPagedData: vi.fn().mockResolvedValue([]),
++  });
++  await flushPromises();
++  expect(listing.getComponent(PageJumpBar).props("offsets")).toEqual([0, 50, 100]);
++});

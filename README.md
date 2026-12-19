@@ -18,14 +18,15 @@ https://github.com/ollisulopuisto/music-assistant-patched-repo
 
 ## What is patched
 
+The patch stacks currently target Music Assistant server 2.11.1 and its pinned frontend 2.17.405.post1. Playlist paging and its server cache now come from upstream. This fork still adds numbered jumps in playlist order and letter jumps when sorting by name, artist or album.
+
 | Patch | What it does |
 | --- | --- |
 | `patches/server/0001-up-next-queue-as-podcast.patch` | Surfaces the Pocket Casts Up Next queue as a podcast in the library, with resume positions, so an episode started on the phone continues on a speaker |
-| `patches/server/0002-status-refetch.patch` | Stops re-fetching the account-wide in-progress/history lists once per podcast during a sync |
+| `patches/server/0002-status-refetch.patch` | Uses upstream’s shared listing cache while reading the live resume point when playback starts |
 | `patches/server/0003-show-notes.patch` | Gives episodes in the mixed browse folders their show notes |
-| `patches/server/0004-library-first-letter-jump.patch` | Lets a library listing start at a first letter and run on from there, as an indexed comparison on the name column the current sort uses |
+| `patches/server/0004-library-first-letter-jump.patch` | Extends upstream’s letter offsets to audiobooks, genres, playlists, podcasts and radio |
 | `patches/server/0005-recommendations-layout.patch` | Lets a `recommendations_layout.json` in the data directory drop duplicate Discover rows (a Subsonic server's and the library's own), hide rows and put others first |
-| `patches/server/0006-playlist-tracks-page.patch` | Adds `music/playlists/playlist_tracks_page` (limit, offset, order, search, A-Z bounds) so a big playlist is read a page at a time; in provider order it stops reading the provider once the page is full |
 | `patches/server/0007-loudness-analysis-can-be-disabled.patch` | Lets the builtin Loudness Analysis provider be disabled in Settings > Audio analysis (it was locked on). Disabling it stops the nightly scan and the pass during playback, at the cost of volume normalisation |
 | `patches/server/0008-playlists-first-letter-test.patch` | Test only: pins that a first-letter jump filters the library playlists |
 | `patches/server/0100-install-patched-frontend.patch` | Installs the locally built frontend wheel over the one upstream pins |
@@ -36,9 +37,8 @@ https://github.com/ollisulopuisto/music-assistant-patched-repo
 | `patches/server/0130-add-hvsc-provider.patch` | Adds browsing for HVSC and playback by rendering actual `.sid` files with sidplayfp, with optional adjustable stereo widening |
 | `patches/server/0131-install-sidplayfp.patch` | Builds the upstream sidplayfp v3 emulator with its SIDLite engine and installs it in the runtime image |
 | `patches/frontend/0001-forbid-forms.patch` | Stops provider metadata rendering form controls (a feed-supplied `<form>` was a working phishing box) |
-| `patches/frontend/0002-show-notes.patch` | Shows an episode's notes in the list subtitle and in the fullscreen player's side panel, where lyrics go |
-| `patches/frontend/0003-alphabet-jump.patch` | Puts an A-Z strip above every library listing, so a big library is reachable without scrolling through it |
-| `patches/frontend/0004-playlist-tracks-page.patch` | Playlist contents load 50 at a time from that command, sorted and searched on the server, with the A-Z strip when sorted by name |
+| `patches/frontend/0002-show-notes.patch` | Shows episode notes in the list subtitle and the fullscreen player, alongside upstream’s separate transcript control |
+| `patches/frontend/0003-alphabet-jump.patch` | Connects additional library pages to upstream’s opt-in A-Z strip |
 | `patches/frontend/0005-playlists-alphabet-jump.patch` | Shows the A-Z strip on the library playlists listing too (the server already supported it) |
 
 Patches with an upstream pull request should be removed when that change is merged;

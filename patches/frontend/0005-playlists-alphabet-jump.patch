@@ -10,22 +10,33 @@ already filters playlists by letter through the shared library_items query, and 
 view already passes startsFrom/startsBefore along; only the switch was missing.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
----
- src/views/LibraryPlaylists.vue | 1 +
- 1 file changed, 1 insertion(+)
 
 diff --git a/src/views/LibraryPlaylists.vue b/src/views/LibraryPlaylists.vue
-index b1ece83..994b4eb 100644
+index 767fc0ced76ab012026d8c8b0542194516d370f0..0677a56797f20ecf0ea37ebd37467411c345f75e 100644
 --- a/src/views/LibraryPlaylists.vue
 +++ b/src/views/LibraryPlaylists.vue
-@@ -9,6 +9,7 @@
+@@ -8,6 +8,7 @@
+     :show-provider="true"
+     :show-favorites-only-filter="true"
      :load-paged-data="loadItems"
++    :load-letter-index="loadLetterIndex"
      :show-library="true"
-     :sort-keys="sortKeys"
-+    :show-alphabet-jump="true"
-     :pin-listing-header="true"
-     :update-available="updateAvailable"
-     :title="$t('playlists')"
--- 
-2.39.5 (Apple Git-154)
-
+     :sort-listing="ListingType.LIBRARY_PLAYLISTS"
+     library-toolbar
+@@ -64,6 +65,16 @@ const { total, setTotal, loadTotal } = useListingTotal(
+ const extraMenuItems = ref<ToolBarMenuItem[]>([]);
+ const listingRef = ref<InstanceType<typeof ItemsListing>>();
+ 
++const loadLetterIndex = (params: LoadDataParams) =>
++  api.getLibraryLetterIndex("playlists", {
++    favorite: params.favoritesOnly || undefined,
++    search: params.search,
++    sort_field: params.sortField,
++    sort_direction: params.sortDirection,
++    provider: params.provider?.length ? params.provider : undefined,
++    genre: params.genreIds,
++  });
++
+ const loadItems = async function (params: LoadDataParams) {
+   updateAvailable.value = false;
+   // the count only changes with the filters, and those start over from the

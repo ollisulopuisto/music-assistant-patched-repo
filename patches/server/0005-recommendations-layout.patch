@@ -26,27 +26,20 @@ but the dedupe. The helper has no imports from the server, so its test loads it
 by path and runs without the server's dependencies.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
----
- .../music/recommendations/controller.py       |  5 +-
- .../music/recommendations/layout.py           | 94 +++++++++++++++++++
- .../music/test_recommendations_layout.py      | 78 +++++++++++++++
- 3 files changed, 176 insertions(+), 1 deletion(-)
- create mode 100644 music_assistant/controllers/music/recommendations/layout.py
- create mode 100644 tests/controllers/music/test_recommendations_layout.py
 
 diff --git a/music_assistant/controllers/music/recommendations/controller.py b/music_assistant/controllers/music/recommendations/controller.py
-index a5b8b69..c8baf33 100644
+index f44c3a1f28ac7da38a060d65976cddfd44b668b6..62833bb4f46f463d1c9d623aafeea9d021d313c2 100644
 --- a/music_assistant/controllers/music/recommendations/controller.py
 +++ b/music_assistant/controllers/music/recommendations/controller.py
-@@ -16,6 +16,7 @@ from music_assistant.controllers.music.constants import (
-     RECOMMENDATIONS_ITEMS_TIMEOUT,
-     RECOMMENDATIONS_ROWS_TIMEOUT,
+@@ -24,6 +24,7 @@ from music_assistant.controllers.music.constants import (
  )
+ from music_assistant.controllers.webserver.helpers.auth_middleware import get_current_user
+ from music_assistant.helpers.provider_access import visible_items
 +from music_assistant.controllers.music.recommendations.layout import apply_layout, load_layout
  from music_assistant.providers.recommendations import LibraryRecommendationsProvider
  
  if TYPE_CHECKING:
-@@ -66,7 +67,9 @@ class RecommendationsController:
+@@ -76,7 +77,9 @@ class RecommendationsController:
              ),
          ]
          # interleave: one folder per source per pass, preserving each source's ordering
@@ -56,10 +49,10 @@ index a5b8b69..c8baf33 100644
 +        return apply_layout(rows, load_layout(self.mass.storage_path))
  
      async def get_recommendation_items(
-         self, provider: str, item_id: str, providers: list[str] | None = None
+         self,
 diff --git a/music_assistant/controllers/music/recommendations/layout.py b/music_assistant/controllers/music/recommendations/layout.py
 new file mode 100644
-index 0000000..ba5739e
+index 0000000000000000000000000000000000000000..ba5739e93410d48fd29598a08411eea13b123da4
 --- /dev/null
 +++ b/music_assistant/controllers/music/recommendations/layout.py
 @@ -0,0 +1,94 @@
@@ -159,7 +152,7 @@ index 0000000..ba5739e
 +    return rows
 diff --git a/tests/controllers/music/test_recommendations_layout.py b/tests/controllers/music/test_recommendations_layout.py
 new file mode 100644
-index 0000000..cdb1e1c
+index 0000000000000000000000000000000000000000..cdb1e1cf01ac2c4527000ee41f3646ad769e387e
 --- /dev/null
 +++ b/tests/controllers/music/test_recommendations_layout.py
 @@ -0,0 +1,78 @@
@@ -241,6 +234,3 @@ index 0000000..cdb1e1c
 +    assert layout.load_layout(tmp_path) == {}
 +    (tmp_path / layout.LAYOUT_FILENAME).write_text(json.dumps({"hide": ["a"]}), encoding="utf-8")
 +    assert layout.load_layout(tmp_path) == {"hide": ["a"]}
--- 
-2.39.5 (Apple Git-154)
-
