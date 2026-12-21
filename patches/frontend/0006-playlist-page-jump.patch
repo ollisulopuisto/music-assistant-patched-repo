@@ -93,7 +93,7 @@ index 0000000000000000000000000000000000000000..91610420548baed78eff23f7c3717808
 +  <div
 +    class="page-jump-bar"
 +    role="navigation"
-+    :aria-label="$t('tooltip.jump_to_page')"
++    :aria-label="$t('page_jump')"
 +  >
 +    <button
 +      v-for="offset in offsets"

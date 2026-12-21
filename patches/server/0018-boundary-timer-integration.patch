@@ -1,18 +1,5 @@
 Exercise the restored album timer across pause and resume
 
-diff --git a/music_assistant/providers/chromecast/dashboard.py b/music_assistant/providers/chromecast/dashboard.py
-index 372279d615d22941314ee1113ad3f7005192ac54..f0799e0285af022f9d0aeedf255d452cb74bad1a 100644
---- a/music_assistant/providers/chromecast/dashboard.py
-+++ b/music_assistant/providers/chromecast/dashboard.py
-@@ -24,7 +24,7 @@ from .player import ChromecastPlayer
- if TYPE_CHECKING:
-     import asyncio
-     from collections.abc import Callable
--    
-+
-     from music_assistant_models.event import MassEvent
-     from pychromecast.controllers.receiver import CastStatus
-     from pychromecast.controllers.receiver import CastStatusListener as ReceiverStatusListener
 diff --git a/tests/controllers/players/test_player_controller.py b/tests/controllers/players/test_player_controller.py
 index 081292b973e655467350a5d72012676ecbbed571..f2e1b112ff56256802880c5f723883563e3143d7 100644
 --- a/tests/controllers/players/test_player_controller.py
