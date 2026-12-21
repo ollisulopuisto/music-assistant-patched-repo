@@ -5,6 +5,118 @@ Music Assistant, rebuilt from upstream's own release with the patches in
 applied. Each entry names the upstream release it carries and the patches on top
 of it.
 
+## 2.11.1-upnext.2
+
+Built from [Music Assistant 2.11.1](https://github.com/music-assistant/server/releases/tag/2.11.1), with these patches applied:
+
+- **server** — diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
+- **server** — Stop re-asking Pocket Casts for the same account-wide status
+- **server** — Give the browse folders their episodes' show notes
+- **server** — Let a library listing start at a first letter
+- **server** — Let a layout file drop duplicate recommendation rows, hide
+- **server** — Let loudness analysis be disabled
+- **server** — Test the first-letter jump on the playlists listing
+- **server** — Log a long silence from the Spotify Soloist capture
+- **server** — Send the stream format and the artist image with the
+- **server** — Jump by artist or album in a playlist sorted that way
+- **server** — Close a now-playing dashboard that stays open beside idle
+- **server** — Sleep timer: stop at the end of a track, an album or a
+- **server** — Now-playing dashboard: watch the player it shows, not the
+- **server** — Exercise the restored album timer across pause and resume
+- **server** — Install the patched frontend wheel over the pinned one
+- **server** — Look for a user-supplied app_vars.json in the add-on data directory
+- **server** — Preserve multichannel PCM and convert DSD safely
+- **server** — Recognize DFF streams as DSD for PCM buffer accounting
+- **server** — Preserve direct DSD stereo downmix gain
+- **server** — Test MPD high-resolution multichannel settings
+- **server** — Read the decoded stream format from lighter stream records
+- **server** — A provider's new artwork replaces the artwork it gave before
+- **server** — Add HVSC SID rendering provider with stereo widening
+- **server** — Build the upstream sidplayfp CLI with SIDLite for the runtime image
+- **frontend** — Refuse to render form controls from metadata markdown
+- **frontend** — Show a podcast episode's show notes where lyrics go
+- **frontend** — Add an A-Z strip to selected library listings
+- **frontend** — Show the A-Z strip on the playlists listing
+- **frontend** — Numbered jump strip for long playlists in their own order
+- **frontend** — Now-playing dashboard: artist portrait, bigger artwork,
+- **frontend** — Now-playing dashboard: full-height portrait, sharp art, new
+- **frontend** — A-Z strip on a playlist sorted by artist or album
+- **frontend** — Sleep timer menu: end of track or chapter, end of album,
+- **frontend** — Now-playing dashboard: one cover request, lyrics clock only
+- **frontend** — Keep plain-text descriptions instead of re-parsing them on
+- **frontend** — Initialize the numbered jump selector before its first watcher; exercise the rendered strip
+
+### Upstream release notes for 2.11.1
+
+#### 📦 Stable Release
+
+_Changes since [2.11.0](https://github.com/music-assistant/server/releases/tag/2.11.0)_
+
+##### 🐛 Bugfixes
+
+- Clear the Sendspin cover when the next image can't be decoded (by @MarvinSchenkel in #9035)
+- Start multipart audiobooks with many chapters faster (by @marcelveldt in #9056)
+- Fix ListenBrainz scrobbler not loading when the Base URL includes the API path (by @marcelveldt in #9057)
+- Clean up community providers that are now built into Music Assistant (by @marcelveldt in #9060)
+- Resume multipart audiobooks faster (by @marcelveldt in #9062)
+- Restore the player volume after an announcement when the Spotify Connect session has ended (by @MarvinSchenkel in #9068)
+- TeddyCloud: sign in when the web login is turned on (by @meiser79 in #9069)
+- Let speakers that reconnect quickly rejoin a playing sync group (by @MarvinSchenkel in #9070)
+- Start AirPlay on an Edifier at its own volume instead of its last AirPlay level (by @marcelveldt in #9072)
+- Keep live and other versions apart when merging tracks of one recording (by @MarvinSchenkel in #9084)
+- Raumfeld: absorb a room's renderer that returned under a new id (by @Simanias in #9085)
+- Fix static on Squeezelite players playing uncompressed audio (by @marcelveldt in #9089)
+- Fix iHeartRadio station title showing the raw now playing cart (by @MarvinSchenkel in #9092)
+- Migrate SiriusXM favorites saved before the aiosxm swap (by @MizterB in #9096)
+- Fix HomePods stuck on playing after an iPhone stops AirPlaying to them (by @marcelveldt in #9097)
+- Stop AcoustID from giving live and acoustic files the studio recording (by @marcelveldt in #9098)
+- Fix Sonos speakers dropping out of a group with Sendspin or AirPlay speakers (by @marcelveldt in #9106)
+- Fix playing to a group with an Arylic or other older LinkPlay speaker (by @marcelveldt in #9110)
+- Fix Bluesound players not playing with the default playback quality (by @marcelveldt in #9112)
+- Fix tracks playing twice on some DLNA renderers (by @marcelveldt in #9113)
+- Fix beeps at track changes on Sonos S1 speakers (by @marcelveldt in #9115)
+- Fix AI Radio clips restarting on grouped Sonos speakers (by @marcelveldt in #9116)
+- Ask which players to use when adding Spotify Connect or AirPlay Receiver (by @marcelveldt in #9117)
+- Fix repeat and tracks without artwork when controlling from a Snapcast client (by @marcelveldt in #9121)
+- Fix Plex login for an owned server that plex.tv lists as a sync device (by @MarvinSchenkel in #9128)
+- Fix DLNA players refusing to play uncompressed audio (by @marcelveldt in #9135)
+- Treat station logos Pillow can't decode as missing artwork (by @MarvinSchenkel in #9137)
+- Fix dropouts on HLS radio stations that deliver their audio slowly (by @marcelveldt in #9138)
+- Fix slow album pages for users with many favorites (by @marcelveldt in #9139)
+- Fix Music Quiz games that can't start with music not shared with guests (by @marcelveldt in #9143)
+- Play ambient sounds endlessly instead of repeating a 30 second clip (by @marcelveldt in #9144)
+- Fix MusicMe sign-in (by @JulienDeveaux in #9145)
+- Stop listing screen-only Sendspin devices as audio outputs (by @marcelveldt in #9148)
+- Let the Pocket Casts Up Next and other special folders be played from the UI (by @MarvinSchenkel in #9149)
+- Fix radio stopping after about 10 minutes on Fully Kiosk (by @marcelveldt in #9150)
+- Keep playback responsive while scanning large local music libraries (by @MarvinSchenkel in #9152)
+
+##### 🎨 Frontend Changes
+
+- Show every editable playlist in the Add to playlist dialog (by @MarvinSchenkel in [#3684](https://github.com/music-assistant/frontend/pull/3684))
+
+##### 🧰 Maintenance and dependency bumps
+
+<details>
+<summary>8 changes</summary>
+
+- Read the base image version from the Dockerfile in tests and releases (by @marcelveldt in #8910)
+- Install Debian updates in the base image and never overwrite a base image version (by @marcelveldt in #8972)
+- Pull BuildKit from a Docker Hub mirror in image builds (by @marcelveldt in #9055)
+- Log why a Spotify track gave no audio (by @marcelveldt in #9101)
+- Show the Spotify Connect engines in the diagnostics report (by @marcelveldt in #9102)
+- Ask to pair Spotify again when Spotify refused the stored login (by @marcelveldt in #9107)
+- Update the Spotify Soloist engine right away when it is still on version 1 (by @marcelveldt in #9134)
+- Keep the MusicBrainz linking tests off the network (by @marcelveldt in #9158)
+
+</details>
+
+#### :bow: Thanks to our contributors
+
+Special thanks to the following contributors who helped with this release:
+
+@JulienDeveaux, @MarvinSchenkel, @MizterB, @Simanias, @marcelveldt, @meiser79
+
 ## 2.11.1-upnext.1
 
 Built from [Music Assistant 2.11.1](https://github.com/music-assistant/server/releases/tag/2.11.1), with these patches applied:
