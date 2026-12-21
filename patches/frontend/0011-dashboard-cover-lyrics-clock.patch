@@ -10,16 +10,12 @@ pays for all day. A late lyrics answer for a skipped track replaced the current 
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
----
- src/views/DashboardNowPlayingView.vue       | 21 +++--
- tests/views/DashboardNowPlayingView.test.ts | 90 +++++++++++++++++++--
- 2 files changed, 96 insertions(+), 15 deletions(-)
 
 diff --git a/src/views/DashboardNowPlayingView.vue b/src/views/DashboardNowPlayingView.vue
-index d2abe42..4cc3b63 100644
+index 0542360838aed744e6f4b920562420f80d2ac86c..155029c8ea226c11d9a8dbe3af00a14c261dbc9f 100644
 --- a/src/views/DashboardNowPlayingView.vue
 +++ b/src/views/DashboardNowPlayingView.vue
-@@ -23,7 +23,7 @@
+@@ -40,7 +40,7 @@
            <PlayerIcon :icon="store.activePlayer.icon" :size="160" />
          </div>
          <img
@@ -28,7 +24,7 @@ index d2abe42..4cc3b63 100644
            :src="coverUrl"
            :alt="$t('tooltip.artwork')"
            class="now-playing-cover"
-@@ -140,10 +140,15 @@ const artworkUrl = computed(() =>
+@@ -207,10 +207,15 @@ const artworkUrl = computed(() =>
    ),
  );
  
@@ -48,7 +44,7 @@ index d2abe42..4cc3b63 100644
  const albumName = computed(() => store.activePlayer?.current_media?.album);
  
  // Lyrics for the track on screen, fetched once per track like the party dashboard does.
-@@ -154,8 +159,8 @@ const currentLyrics = ref<{ plain: string | null; synced: string | null }>({
+@@ -221,8 +226,8 @@ const currentLyrics = ref<{ plain: string | null; synced: string | null }>({
  const hasLyrics = computed(() =>
    Boolean(currentLyrics.value.plain || currentLyrics.value.synced),
  );
@@ -59,7 +55,7 @@ index d2abe42..4cc3b63 100644
  
  const fetchLyrics = async () => {
    currentLyrics.value = { plain: null, synced: null };
-@@ -171,6 +176,8 @@ const fetchLyrics = async () => {
+@@ -238,6 +243,8 @@ const fetchLyrics = async () => {
    }
    try {
      const [lyrics, lrcLyrics] = await api.getTrackLyrics(track);
@@ -69,29 +65,38 @@ index d2abe42..4cc3b63 100644
    } catch (error) {
      console.error("Failed to fetch track lyrics:", error);
 diff --git a/tests/views/DashboardNowPlayingView.test.ts b/tests/views/DashboardNowPlayingView.test.ts
-index 86bd294..64a53b6 100644
+index 8039e8ed8d10fc255a5178e9724c61cae7c6dd44..411e6a2fcd5c3be390800dfb8a28ab69d836285b 100644
 --- a/tests/views/DashboardNowPlayingView.test.ts
 +++ b/tests/views/DashboardNowPlayingView.test.ts
-@@ -1,10 +1,15 @@
+@@ -1,10 +1,10 @@
+ import { api } from "@/plugins/api";
+ import type { Player } from "@/plugins/api/interfaces";
  import DashboardNowPlayingView from "@/views/DashboardNowPlayingView.vue";
--import { mount } from "@vue/test-utils";
--import { beforeEach, describe, expect, it, vi } from "vitest";
+-import { enableAutoUnmount, mount } from "@vue/test-utils";
 +import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  
--const { routeMock, storeMock } = vi.hoisted(() => ({
-+const { routeMock, storeMock, lyricsClock, apiMock } = vi.hoisted(() => ({
-   routeMock: { query: {} as Record<string, string> },
+-const { authMock, routeMock, routerMock, storeMock } = vi.hoisted(() => ({
++const { authMock, routeMock, routerMock, storeMock, lyricsClock, apiMock } = vi.hoisted(() => ({
+   authMock: {
+     isDashboardViewer: (): boolean => false,
+     hasScope: (): boolean => false,
+@@ -15,9 +15,14 @@ const { authMock, routeMock, routerMock, storeMock } = vi.hoisted(() => ({
+     back: vi.fn(),
+     push: vi.fn(),
+   },
 +  lyricsClock: { enabled: undefined as { value: boolean } | undefined },
-+  apiMock: { baseUrl: "", getTrackLyrics: vi.fn() },
++  apiMock: { baseUrl: "", getTrackLyrics: vi.fn(), players: {} as Record<string, Player> },
    storeMock: {
+     frameless: false,
+     showFullscreenPlayer: false,
 +    curQueueItem: undefined as
 +      | { media_item: { uri: string; media_type: string; metadata: object } }
 +      | undefined,
      activePlayerId: undefined as string | undefined,
      activePlayer: undefined as
        | {
-@@ -15,6 +20,7 @@ const { routeMock, storeMock } = vi.hoisted(() => ({
+@@ -28,20 +33,19 @@ const { authMock, routeMock, routerMock, storeMock } = vi.hoisted(() => ({
              title?: string;
              artist?: string;
              image_url?: string;
@@ -99,13 +104,14 @@ index 86bd294..64a53b6 100644
            };
          }
        | undefined,
-@@ -22,12 +28,13 @@ const { routeMock, storeMock } = vi.hoisted(() => ({
+   },
  }));
  
- vi.mock("@/plugins/api", () => ({
--  default: { baseUrl: "" },
-+  default: apiMock,
- }));
+-vi.mock("@/plugins/api", () => {
+-  const api = { baseUrl: "", players: {} as Record<string, Player> };
+-  return { default: api, api };
+-});
++vi.mock("@/plugins/api", () => ({ default: apiMock, api: apiMock }));
  
 -vi.mock("@/plugins/store", () => ({
 -  store: storeMock,
@@ -117,7 +123,7 @@ index 86bd294..64a53b6 100644
  
  vi.mock("vue-router", () => ({
    useRoute: () => routeMock,
-@@ -49,7 +56,12 @@ vi.mock("@/plugins/i18n", () => ({
+@@ -69,7 +73,12 @@ vi.mock("@/helpers/players", async (importOriginal) => ({
  // The lyrics clock reads the queue API, which this test does not stub; the lyrics path has its own tests.
  vi.mock("@/composables/lyrics/useLyricsElapsedTime", async () => {
    const { ref } = await import("vue");
@@ -131,7 +137,7 @@ index 86bd294..64a53b6 100644
  });
  
  vi.mock("@vueuse/core", () => ({
-@@ -62,17 +74,23 @@ function mountView() {
+@@ -86,15 +95,17 @@ function mountView() {
      global: {
        stubs: {
          PlayerTimeline: true,
@@ -146,18 +152,23 @@ index 86bd294..64a53b6 100644
 +enableAutoUnmount(afterEach);
 +
  describe("DashboardNowPlayingView", () => {
+-  // a view left mounted would still answer the next test's Escape
+-  enableAutoUnmount(afterEach);
+ 
    beforeEach(() => {
-     routeMock.query = {};
+     authMock.isDashboardViewer = () => false;
+@@ -107,6 +118,8 @@ describe("DashboardNowPlayingView", () => {
      storeMock.activePlayerId = undefined;
      storeMock.activePlayer = undefined;
+     api.players = {};
 +    storeMock.curQueueItem = undefined;
 +    apiMock.getTrackLyrics.mockReset();
    });
  
    it("pins the active player from the player query param on mount", () => {
-@@ -116,4 +134,60 @@ describe("DashboardNowPlayingView", () => {
-     expect(wrapper.text()).toContain("Kitchen");
-     expect(wrapper.text()).not.toContain("Song Title");
+@@ -256,6 +269,62 @@ describe("DashboardNowPlayingView", () => {
+     expect(storeMock.frameless).toBe(false);
+     expect(storeMock.showFullscreenPlayer).toBe(false);
    });
 +
 +  it("loads the album cover once when there is no artist portrait", () => {
@@ -216,6 +227,5 @@ index 86bd294..64a53b6 100644
 +    ).toBe("lyrics of b");
 +  });
  });
--- 
-2.43.0
-
+ 
+ // useEscapeBack listens on window and only acts on an event that actually

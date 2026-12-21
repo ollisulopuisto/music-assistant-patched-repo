@@ -11,38 +11,28 @@ playback has been idle for a set time. The time is a Chromecast provider setting
 (minutes, default 30, 0 keeps dashboards open). Party and quiz dashboards are left alone.
 The timer counts from when playback went idle and is cancelled by anything playing.
 Tests first for the timer and for how the dashboards feed it.
----
- .../providers/chromecast/constants.py         |   4 +
- .../providers/chromecast/dashboard.py         |  64 ++++++++-
- .../providers/chromecast/idle_close.py        |  74 +++++++++++
- .../providers/chromecast/provider.py          |  27 +++-
- .../chromecast/test_dashboard_idle_wiring.py  | 122 ++++++++++++++++++
- .../chromecast/test_idle_dashboard_close.py   | 102 +++++++++++++++
- 6 files changed, 387 insertions(+), 6 deletions(-)
- create mode 100644 music_assistant/providers/chromecast/idle_close.py
- create mode 100644 tests/providers/chromecast/test_dashboard_idle_wiring.py
- create mode 100644 tests/providers/chromecast/test_idle_dashboard_close.py
 
 diff --git a/music_assistant/providers/chromecast/constants.py b/music_assistant/providers/chromecast/constants.py
-index 901e818..ef6aa0a 100644
+index 57c4dd8846867e6d850b6cd600d912f08e1cb40f..be7e1e32828fcbc31bb39045f6d31ffb37ce358a 100644
 --- a/music_assistant/providers/chromecast/constants.py
 +++ b/music_assistant/providers/chromecast/constants.py
-@@ -27,6 +27,10 @@ APP_LAUNCH_TIMEOUT = 30.0
- # follow-up command can reuse the Cast session instead of starting a new one.
- APP_QUIT_DELAY = 10.0
+@@ -16,6 +16,11 @@ CONF_DEFER_IDLE_VOLUME = "defer_idle_volume"
+ DASHBOARD_NAMESPACE = "urn:x-cast:io.music-assistant.cast"
  
+ # Seconds to wait for a Cast receiver to acknowledge an app launch.
 +# provider setting: minutes of idle playback after which a now-playing dashboard is closed
 +CONF_DASHBOARD_IDLE_CLOSE = "dashboard_idle_close"
 +DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES = 30
 +
- # keepalive media the cast receiver plays while showing a dashboard
- DASHBOARD_KEEPALIVE_SUFFIXES = ("/dashboard-keepalive.mp4", "/keepalive.png")
++
+ APP_LAUNCH_TIMEOUT = 30.0
  
+ # Seconds the receiver app is kept running after playback stopped, so a
 diff --git a/music_assistant/providers/chromecast/dashboard.py b/music_assistant/providers/chromecast/dashboard.py
-index 37b177d..465d6de 100644
+index 51856823f3594e96e06e9802719077bea0428b08..635166eb2e04245b6b194162476b356e39553078 100644
 --- a/music_assistant/providers/chromecast/dashboard.py
 +++ b/music_assistant/providers/chromecast/dashboard.py
-@@ -9,19 +9,25 @@ from uuid import UUID
+@@ -9,21 +9,23 @@ from uuid import UUID
  
  import pychromecast
  from music_assistant_models.dashboard import DashboardDevice
@@ -50,15 +40,13 @@ index 37b177d..465d6de 100644
 +from music_assistant_models.enums import DashboardType, EventType, PlaybackState
  from music_assistant_models.errors import PlayerUnavailableError
  from pychromecast.const import CAST_TYPE_CHROMECAST, CAST_TYPES
+ from pychromecast.models import MDNSServiceInfo
  from pychromecast.socket_client import CONNECTION_STATUS_CONNECTED, CONNECTION_STATUS_LOST
+ from zeroconf import ServiceInfo
  
 -from .constants import MASS_APP_ID
-+from .constants import (
-+    CONF_DASHBOARD_IDLE_CLOSE,
-+    DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES,
-+    MASS_APP_ID,
-+)
- from .helpers import send_hide_dashboard, send_show_dashboard
++from .constants import CONF_DASHBOARD_IDLE_CLOSE, DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES, MASS_APP_ID
+ from .helpers import disconnect_cast, send_hide_dashboard, send_show_dashboard
 +from .idle_close import IdleDashboardCloser
  from .player import ChromecastPlayer
  
@@ -70,7 +58,7 @@ index 37b177d..465d6de 100644
      from pychromecast.controllers.receiver import CastStatus
      from pychromecast.controllers.receiver import CastStatusListener as ReceiverStatusListener
      from pychromecast.models import CastInfo
-@@ -50,6 +56,8 @@ class _ActiveDashboardCast:
+@@ -58,6 +60,8 @@ class _ActiveDashboardCast:
      cast_session_id: str | None
      listener: _DashboardCastListener
      loss_timer: asyncio.TimerHandle | None = None
@@ -79,7 +67,7 @@ index 37b177d..465d6de 100644
  
  
  class ChromecastDashboards:
-@@ -69,6 +77,22 @@ class ChromecastDashboards:
+@@ -77,6 +81,22 @@ class ChromecastDashboards:
          self._dashboard_connections: dict[str, pychromecast.Chromecast] = {}
          self._active_casts: dict[str, _ActiveDashboardCast] = {}
          self._unloaded = False
@@ -102,7 +90,7 @@ index 37b177d..465d6de 100644
  
      def register(self, uuid: UUID, cast_info: CastInfo) -> None:
          """
-@@ -101,6 +125,8 @@ class ChromecastDashboards:
+@@ -109,6 +129,8 @@ class ChromecastDashboards:
      async def unload(self) -> None:
          """Unregister all dashboard endpoints and disconnect cached on-demand connections."""
          self._unloaded = True
@@ -111,7 +99,7 @@ index 37b177d..465d6de 100644
          for unregister_callback in list(self._unregister_callbacks.values()):
              unregister_callback()
          self._unregister_callbacks.clear()
-@@ -176,8 +202,9 @@ class ChromecastDashboards:
+@@ -184,8 +206,9 @@ class ChromecastDashboards:
          session_id = chromecast.status.session_id if chromecast.status else None
          listener = _DashboardCastListener(self, device_id)
          self._active_casts[device_id] = _ActiveDashboardCast(
@@ -122,9 +110,9 @@ index 37b177d..465d6de 100644
          chromecast.register_status_listener(cast("ReceiverStatusListener", listener))
          chromecast.register_connection_listener(cast("ConnectionStatusListener", listener))
  
-@@ -287,6 +314,36 @@ class ChromecastDashboards:
-             # non-blocking: close the socket, the daemon thread exits on its own
-             chromecast.disconnect(0)
+@@ -302,8 +325,39 @@ class ChromecastDashboards:
+             entry.loss_timer.cancel()
+             entry.loss_timer = None
  
 +    def _on_player_event(self, event: MassEvent) -> None:
 +        """Re-check idle playback for a player whose device is showing a now-playing dashboard."""
@@ -156,11 +144,6 @@ index 37b177d..465d6de 100644
 +            await self.mass.loop.run_in_executor(None, chromecast.quit_app)
 +        await self.mass.dashboard.hide_dashboard(f"chromecast_{device_id}")
 +
-     def _cancel_loss_timer(self, device_id: str) -> None:
-         """Cancel the pending connection-loss timer for device_id, if any."""
-         entry = self._active_casts.get(device_id)
-@@ -296,6 +353,7 @@ class ChromecastDashboards:
- 
      def _drop_active_cast(self, device_id: str) -> None:
          """Stop tracking device_id: cancel its loss timer and invalidate its listener."""
 +        self._idle_closer.forget(device_id)
@@ -169,7 +152,7 @@ index 37b177d..465d6de 100644
              return
 diff --git a/music_assistant/providers/chromecast/idle_close.py b/music_assistant/providers/chromecast/idle_close.py
 new file mode 100644
-index 0000000..73bb228
+index 0000000000000000000000000000000000000000..73bb228a8a5fa38628ff4e41d51962154ae46e96
 --- /dev/null
 +++ b/music_assistant/providers/chromecast/idle_close.py
 @@ -0,0 +1,74 @@
@@ -248,32 +231,30 @@ index 0000000..73bb228
 +        self._tasks.add(task)
 +        task.add_done_callback(self._tasks.discard)
 diff --git a/music_assistant/providers/chromecast/provider.py b/music_assistant/providers/chromecast/provider.py
-index 60de6fd..272aa63 100644
+index aae8e21379801a43d51ddb3b4233835bb017756e..a0b1b949d48b574959acbc2ea9b494c1e61670d2 100644
 --- a/music_assistant/providers/chromecast/provider.py
 +++ b/music_assistant/providers/chromecast/provider.py
-@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, cast
+@@ -10,6 +10,8 @@ import time
+ from typing import TYPE_CHECKING, ClassVar, cast
  from uuid import UUID
  
- import pychromecast
 +from music_assistant_models.config_entries import ConfigEntry
 +from music_assistant_models.enums import ConfigEntryType
  from pychromecast.controllers.multizone import MultizoneManager
  from pychromecast.discovery import CastBrowser, SimpleCastListener
  
-@@ -23,14 +25,18 @@ from music_assistant.constants import (
+@@ -21,14 +23,16 @@ from music_assistant.constants import (
  from music_assistant.helpers.json import SerializableType
  from music_assistant.models.player_provider import PlayerProvider
  
 -from .constants import MULTICHANNEL_RECHECK_INTERVAL
 +from .constants import (
-+    CONF_DASHBOARD_IDLE_CLOSE,
-+    DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES,
-+    MULTICHANNEL_RECHECK_INTERVAL,
++    CONF_DASHBOARD_IDLE_CLOSE, DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES, MULTICHANNEL_RECHECK_INTERVAL,
 +)
  from .dashboard import ChromecastDashboards
  from .helpers import ChromecastInfo, without_ipv6_host_services
  from .player import ChromecastPlayer
- from .sendspin_bridge import SendspinBridgeManager
+ from .sendspin_bridge import PairingTokenLogFilter, SendspinBridgeManager
  
  if TYPE_CHECKING:
 -    from music_assistant_models.config_entries import ConfigEntry, ProviderConfig
@@ -281,7 +262,7 @@ index 60de6fd..272aa63 100644
      from music_assistant_models.enums import ProviderFeature
      from music_assistant_models.provider import ProviderManifest
      from pychromecast.models import CastInfo
-@@ -79,7 +85,22 @@ class ChromecastProvider(PlayerProvider):
+@@ -81,7 +85,22 @@ class ChromecastProvider(PlayerProvider):
  
      async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
          """Return Config entries to configure this provider."""
@@ -304,10 +285,10 @@ index 60de6fd..272aa63 100644
 +        )
  
      async def discover_players(self) -> None:
-         """Discover Cast players on the network."""
+         """Start the discovery of Cast devices, or offer again the ones it found unattached."""
 diff --git a/tests/providers/chromecast/test_dashboard_idle_wiring.py b/tests/providers/chromecast/test_dashboard_idle_wiring.py
 new file mode 100644
-index 0000000..8e3d158
+index 0000000000000000000000000000000000000000..8e3d1581139084f53de8826c0f066deffc0dbffc
 --- /dev/null
 +++ b/tests/providers/chromecast/test_dashboard_idle_wiring.py
 @@ -0,0 +1,122 @@
@@ -435,7 +416,7 @@ index 0000000..8e3d158
 +    closer.forget.assert_called_once_with(device_id)
 diff --git a/tests/providers/chromecast/test_idle_dashboard_close.py b/tests/providers/chromecast/test_idle_dashboard_close.py
 new file mode 100644
-index 0000000..f3b304a
+index 0000000000000000000000000000000000000000..f3b304a1899498f8ef766b47f603948e086886d9
 --- /dev/null
 +++ b/tests/providers/chromecast/test_idle_dashboard_close.py
 @@ -0,0 +1,102 @@
@@ -541,6 +522,3 @@ index 0000000..f3b304a
 +    closer.stop()
 +    await asyncio.sleep(IDLE * 3)
 +    assert closed == []
--- 
-2.43.0
-

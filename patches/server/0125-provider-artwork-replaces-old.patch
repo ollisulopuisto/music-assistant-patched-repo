@@ -12,19 +12,14 @@ providers' artwork is kept.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
----
- music_assistant/controllers/music/helpers.py  |  7 ++
- .../music/test_metadata_images_update.py      | 65 +++++++++++++++++++
- 2 files changed, 72 insertions(+)
- create mode 100644 tests/controllers/music/test_metadata_images_update.py
 
 diff --git a/music_assistant/controllers/music/helpers.py b/music_assistant/controllers/music/helpers.py
-index bde0c9428..7a9b82f08 100644
+index 71c5d94b8920dc80fc49f1e42251fba6f7e438f8..3e76213f2418d7b7c69fec1a585a78aef07cbebe 100644
 --- a/music_assistant/controllers/music/helpers.py
 +++ b/music_assistant/controllers/music/helpers.py
-@@ -138,6 +138,13 @@ def metadata_for_update(
-     """
-     if overwrite and any(getattr(update, field.name) for field in fields(update)):
+@@ -312,6 +312,13 @@ def metadata_for_update(
+             if image.provider in kept_sources:
+                 update.add_image(image)
          return update
 +    if update.images and stored.images:
 +        # a provider's current artwork replaces what it gave before: a server that hands an
@@ -33,12 +28,12 @@ index bde0c9428..7a9b82f08 100644
 +        refreshed = {image.provider for image in update.images}
 +        kept = [image for image in stored.images if image.provider not in refreshed]
 +        stored.images = UniqueList(kept) if kept else None
-     return stored.update(update)
+     return merge_metadata(stored, update)
  
  
 diff --git a/tests/controllers/music/test_metadata_images_update.py b/tests/controllers/music/test_metadata_images_update.py
 new file mode 100644
-index 000000000..4a5358b62
+index 0000000000000000000000000000000000000000..4a5358b6212c6df83193626e43aded26c02fd962
 --- /dev/null
 +++ b/tests/controllers/music/test_metadata_images_update.py
 @@ -0,0 +1,65 @@
@@ -107,6 +102,3 @@ index 000000000..4a5358b62
 +    stored = _metadata(_image("al-old", "navidrome"))
 +    update = _metadata(_image("al-new", "navidrome"))
 +    assert _paths(metadata_for_update(stored, update, overwrite=True)) == ["al-new"]
--- 
-2.43.0
-

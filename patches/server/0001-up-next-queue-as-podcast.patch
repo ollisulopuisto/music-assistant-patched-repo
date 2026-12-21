@@ -1,11 +1,13 @@
+
+
 diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
-index b1e3a1440..2b5ed7812 100644
+index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964b4880b0f 100644
 --- a/music_assistant/providers/pocketcasts/__init__.py
 +++ b/music_assistant/providers/pocketcasts/__init__.py
-@@ -53,7 +53,15 @@ if TYPE_CHECKING:
- 
- 
+@@ -67,7 +67,15 @@ if TYPE_CHECKING:
  FULLY_PLAYED_THRESHOLD = 0.9
+ # lets one pass over the library share the account-wide listening status; cleared on every save
+ LISTENING_STATUS_CACHE_SECONDS = 60
 -SPECIAL_FOLDERS = ("up_next", "new_releases", "in_progress", "starred", "history")
 +# Pocket Casts has exactly one queue, which is surfaced as a podcast of its own so it sits
 +# with the rest of the listening rather than among music playlists. The id is fixed and
@@ -19,7 +21,7 @@ index b1e3a1440..2b5ed7812 100644
  
  SUPPORTED_FEATURES = {
      ProviderFeature.LIBRARY_PODCASTS,
-@@ -188,7 +196,8 @@ class PocketCastsProvider(MusicProvider):
+@@ -202,7 +210,8 @@ class PocketCastsProvider(MusicProvider):
          await self._client.login(str(email), str(password))
  
      async def get_library_podcasts(self) -> AsyncGenerator[Podcast]:
@@ -29,7 +31,7 @@ index b1e3a1440..2b5ed7812 100644
          for podcast_data in await self._client.get_subscribed_podcasts():
              yield self._convert_podcast(podcast_data)
  
-@@ -198,6 +207,10 @@ class PocketCastsProvider(MusicProvider):
+@@ -212,6 +221,10 @@ class PocketCastsProvider(MusicProvider):
  
          :param item: The media item to add to the library.
          """
@@ -40,7 +42,7 @@ index b1e3a1440..2b5ed7812 100644
          if not isinstance(item, Podcast):
              return await super().library_add(item)
          await self._client.subscribe_podcast(item.item_id)
-@@ -210,6 +223,9 @@ class PocketCastsProvider(MusicProvider):
+@@ -224,6 +237,9 @@ class PocketCastsProvider(MusicProvider):
          :param prov_item_id: The provider item ID to remove from the library.
          :param media_type: The media type of the item.
          """
@@ -50,7 +52,7 @@ index b1e3a1440..2b5ed7812 100644
          if media_type != MediaType.PODCAST:
              return await super().library_remove(prov_item_id, media_type)
          await self._client.unsubscribe_podcast(prov_item_id)
-@@ -222,6 +238,8 @@ class PocketCastsProvider(MusicProvider):
+@@ -236,6 +252,8 @@ class PocketCastsProvider(MusicProvider):
  
          :param prov_podcast_id: The provider podcast id.
          """
@@ -59,7 +61,7 @@ index b1e3a1440..2b5ed7812 100644
          podcast_data = await self._client.get_podcast(prov_podcast_id)
          if not podcast_data:
              raise MediaNotFoundError(
-@@ -235,6 +253,15 @@ class PocketCastsProvider(MusicProvider):
+@@ -256,6 +274,15 @@ class PocketCastsProvider(MusicProvider):
  
          :param prov_podcast_id: The provider podcast id.
          """
@@ -73,9 +75,9 @@ index b1e3a1440..2b5ed7812 100644
 +            return
 +
          # fetch episode metadata, user status and show notes in parallel
-         (podcast_name, episodes), in_progress, history, show_notes = await asyncio.gather(
-             self._client.get_podcast_episodes(prov_podcast_id),
-@@ -422,6 +449,15 @@ class PocketCastsProvider(MusicProvider):
+         (
+             (podcast_name, episodes),
+@@ -467,6 +494,15 @@ class PocketCastsProvider(MusicProvider):
          if media_type != MediaType.PODCAST_EPISODE or not isinstance(media_item, PodcastEpisode):
              return
          podcast_uuid, episode_uuid = prov_item_id.split(":", 1)
@@ -91,7 +93,7 @@ index b1e3a1440..2b5ed7812 100644
  
          # MA reports fully_played=True when an episode is skipped/stopped, not only when it
          # truly ends, so confirm completion against the real position before marking it played.
-@@ -602,10 +638,25 @@ class PocketCastsProvider(MusicProvider):
+@@ -705,10 +741,25 @@ class PocketCastsProvider(MusicProvider):
          # never on mere history membership. Both fields are always set so the library sync can
          # clear a stale completed/resume value (it only updates when both are non-None).
          status_data = in_progress_map.get(episode_uuid) or history_map.get(episode_uuid) or {}
@@ -118,7 +120,7 @@ index b1e3a1440..2b5ed7812 100644
          completed = status_data.get("playingStatus") == 3 or (
              duration > 0 and (played_up_to / duration) > FULLY_PLAYED_THRESHOLD
          )
-@@ -621,14 +672,22 @@ class PocketCastsProvider(MusicProvider):
+@@ -724,14 +775,22 @@ class PocketCastsProvider(MusicProvider):
          :param folder_name: Name of the special folder (up_next, new_releases, etc.)
          """
          folder_getters = {
@@ -143,7 +145,7 @@ index b1e3a1440..2b5ed7812 100644
          # (episode, podcast uuid, podcast name) per episode, the name empty when the folder
          # payload does not carry it
          resolved: list[tuple[dict[str, Any], str, str]] = []
-@@ -662,7 +721,7 @@ class PocketCastsProvider(MusicProvider):
+@@ -765,7 +824,7 @@ class PocketCastsProvider(MusicProvider):
          looked_up = await asyncio.gather(*(self._get_podcast_name(uuid) for uuid in missing))
          names = dict(zip(missing, looked_up, strict=True))
  
@@ -152,7 +154,7 @@ index b1e3a1440..2b5ed7812 100644
          for episode_data, podcast_uuid, podcast_name in resolved:
              if episode_item := self._convert_episode(
                  episode_data,
-@@ -670,13 +729,15 @@ class PocketCastsProvider(MusicProvider):
+@@ -773,13 +832,15 @@ class PocketCastsProvider(MusicProvider):
                  show_notes=None,
                  podcast_name=podcast_name or names.get(podcast_uuid, ""),
              ):
@@ -169,7 +171,7 @@ index b1e3a1440..2b5ed7812 100644
              ("new_releases", "New Releases"),
              ("in_progress", "In Progress"),
              ("starred", "Starred"),
-@@ -698,6 +759,24 @@ class PocketCastsProvider(MusicProvider):
+@@ -802,6 +863,24 @@ class PocketCastsProvider(MusicProvider):
              for folder_id, name in folders
          ]
  
@@ -195,10 +197,10 @@ index b1e3a1440..2b5ed7812 100644
          self, podcast_uuid: str, episode_uuid: str, episode: PodcastEpisode
      ) -> None:
 diff --git a/music_assistant/providers/pocketcasts/api_client.py b/music_assistant/providers/pocketcasts/api_client.py
-index bd2880d99..15353c0db 100644
+index b2008f5599e302b45fb0f8e051e17fd42de81007..85c025995375fd65476ac6dee3fb4795d3169323 100644
 --- a/music_assistant/providers/pocketcasts/api_client.py
 +++ b/music_assistant/providers/pocketcasts/api_client.py
-@@ -136,12 +136,19 @@ class PocketCastsClient:
+@@ -152,12 +152,19 @@ class PocketCastsClient:
          return episodes
  
      async def get_up_next_episodes(self) -> list[dict[str, Any]]:
@@ -221,7 +223,7 @@ index bd2880d99..15353c0db 100644
          return cast("list[dict[str, Any]]", episodes)
  
      async def get_new_releases(self) -> list[dict[str, Any]]:
-@@ -297,6 +304,8 @@ class PocketCastsClient:
+@@ -314,6 +321,8 @@ class PocketCastsClient:
          :param url: The episode audio URL.
          :param published: The episode publish date (ISO format), optional.
          """
@@ -231,10 +233,10 @@ index bd2880d99..15353c0db 100644
              "uuid": episode_uuid,
              "podcast": podcast_uuid,
 diff --git a/tests/providers/pocketcasts/test_pocketcasts.py b/tests/providers/pocketcasts/test_pocketcasts.py
-index 5143c1f33..1bafdf021 100644
+index 96258873b7a0d246634af54692d3a2ce9416c60d..c6f269b78520e54183c4319c778438185901720d 100644
 --- a/tests/providers/pocketcasts/test_pocketcasts.py
 +++ b/tests/providers/pocketcasts/test_pocketcasts.py
-@@ -37,6 +37,8 @@ def provider(client: AsyncMock) -> PocketCastsProvider:
+@@ -40,6 +40,8 @@ def provider(client: AsyncMock) -> PocketCastsProvider:
      config.get_value.return_value = None
      prov = PocketCastsProvider(mass, manifest, config)
      prov._client = client
@@ -243,10 +245,10 @@ index 5143c1f33..1bafdf021 100644
      return prov
  
  
-@@ -329,3 +331,170 @@ async def test_special_folder_looks_each_podcast_up_once(
-     episodes = [item for item in items if isinstance(item, PodcastEpisode)]
-     assert [episode.podcast.name for episode in episodes] == ["Podcast One"] * 3
-     assert client.get_podcast.await_count == 1
+@@ -689,3 +691,170 @@ async def test_episode_no_longer_carries_the_transcript(
+     assert episode.metadata.has_transcript is True
+     assert episode.metadata.transcript is None
+     assert episode.metadata.transcript_cues is None
 +
 +
 +def _up_next_episode(index: int, **overrides: Any) -> dict[str, Any]:

@@ -8,27 +8,20 @@ The now-playing dashboard needs what the stream is (codec, sample rate, bit dept
 bitrate) and an artist portrait to show. Both go in the media's custom data: the format
 from the queue item's stream details, and the artist image through the image proxy.
 Helpers and their tests come first.
----
- .../controllers/player_queues/controller.py   | 11 ++++++
- music_assistant/helpers/now_playing.py        | 36 +++++++++++++++++
- tests/helpers/test_now_playing.py             | 39 +++++++++++++++++++
- 3 files changed, 86 insertions(+)
- create mode 100644 music_assistant/helpers/now_playing.py
- create mode 100644 tests/helpers/test_now_playing.py
 
 diff --git a/music_assistant/controllers/player_queues/controller.py b/music_assistant/controllers/player_queues/controller.py
-index 6dc6279..8fd908e 100644
+index 9049c2678e1aac940f42f19f4ffa144aef581fd0..137035919b98ec0ada5f2eaa228f1d9b0a3c7b59 100644
 --- a/music_assistant/controllers/player_queues/controller.py
 +++ b/music_assistant/controllers/player_queues/controller.py
-@@ -88,6 +88,7 @@ from music_assistant.controllers.players.helpers import is_own_client_player
- from music_assistant.controllers.webserver.helpers.auth_middleware import get_current_user
+@@ -119,6 +119,7 @@ from music_assistant.controllers.webserver.helpers.auth_middleware import (
+ )
  from music_assistant.helpers.api import api_command
  from music_assistant.helpers.config_entries import PLAYBACK_TARGET_TYPES
 +from music_assistant.helpers.now_playing import artist_image, audio_format_summary
  from music_assistant.helpers.uri import parse_uri
  from music_assistant.models.music_provider import ProviderStreamLimitError
  from music_assistant.models.player import Player, PlayerMedia
-@@ -1700,9 +1701,19 @@ class PlayerQueuesController(QueueLoaderMixin, PlaybackTrackerMixin, StreamFeede
+@@ -2341,9 +2342,16 @@ class PlayerQueuesController(
              queue_session_id=queue_data.session_id,
              custom_data={
                  "original_uri": queue_item.uri,
@@ -38,19 +31,16 @@ index 6dc6279..8fd908e 100644
              },
          )
          if media_item := queue_item.media_item:
-+            if (
-+                artist_img := artist_image(media_item)
-+            ) is not None and media.custom_data:
-+                # the artist portrait is what the now-playing dashboard shows behind the title
++            if (artist_img := artist_image(media_item)) is not None and media.custom_data:
 +                media.custom_data["artist_image_url"] = self.mass.metadata.get_image_url(
 +                    artist_img, size=512, image_format="jpeg", prefer_stream_server=True
 +                )
-             media.title = media_item.name
-             # a podcast episode has no artists, the podcast name takes the artist line
-             podcast = getattr(media_item, "podcast", None)
+             media.title = (
+                 f"{media_item.name} ({media_item.version})"
+                 if media_item.version
 diff --git a/music_assistant/helpers/now_playing.py b/music_assistant/helpers/now_playing.py
 new file mode 100644
-index 0000000..f579c3e
+index 0000000000000000000000000000000000000000..f579c3e07c7097451474bf3cf838adbd899ddf6e
 --- /dev/null
 +++ b/music_assistant/helpers/now_playing.py
 @@ -0,0 +1,36 @@
@@ -92,7 +82,7 @@ index 0000000..f579c3e
 +    return None
 diff --git a/tests/helpers/test_now_playing.py b/tests/helpers/test_now_playing.py
 new file mode 100644
-index 0000000..d5cb88b
+index 0000000000000000000000000000000000000000..d5cb88bd5a247f7b86d981ba24ccd0ecb4aaadd5
 --- /dev/null
 +++ b/tests/helpers/test_now_playing.py
 @@ -0,0 +1,39 @@
@@ -135,6 +125,3 @@ index 0000000..d5cb88b
 +    """Items with no artists (radio, podcasts) have no artist image."""
 +    assert artist_image(SimpleNamespace(artists=None)) is None
 +    assert artist_image(SimpleNamespace()) is None
--- 
-2.43.0
-

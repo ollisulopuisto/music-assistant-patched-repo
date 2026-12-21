@@ -1,10 +1,10 @@
 Subject: [PATCH] Preserve multichannel PCM and convert DSD safely
 
 diff --git a/music_assistant/constants.py b/music_assistant/constants.py
-index c8868d096..d495332aa 100644
+index a6c9c6698f18c9eb82aaad403e585c1a477dfdda..aa3b5d410d3e909f8248a5ec7b084d00dde22de7 100644
 --- a/music_assistant/constants.py
 +++ b/music_assistant/constants.py
-@@ -453,6 +453,7 @@ CONF_ENTRY_OUTPUT_CHANNELS = ConfigEntry(
+@@ -562,6 +562,7 @@ CONF_ENTRY_OUTPUT_CHANNELS = ConfigEntry(
      type=ConfigEntryType.STRING,
      options=[
          ConfigValueOption("stereo"),
@@ -13,33 +13,143 @@ index c8868d096..d495332aa 100644
          ConfigValueOption("right"),
          ConfigValueOption("mono"),
 diff --git a/music_assistant/controllers/streams/audio.py b/music_assistant/controllers/streams/audio.py
-index 293ef3ed1..2aba76b09 100644
+index fea9138b125dbfc3dd859160c73a422cb6905b9d..73d0314d0a5445a6fd6c4bc99e6615bd9e53b0bb 100644
 --- a/music_assistant/controllers/streams/audio.py
 +++ b/music_assistant/controllers/streams/audio.py
-@@ -127,9 +127,11 @@ from music_assistant.helpers.audio import (
-     get_bit_rate,
-     get_normalization_mode,
-     get_parts_from_position,
-+    is_dsd_audio_format,
-     is_grouping_preventing_dsp,
-     iter_pcm_slices,
-     parse_extinf_metadata,
+@@ -159,6 +159,7 @@ from music_assistant.controllers.streams.stream_sources import (
+ )
+ from music_assistant.helpers.audio import (
+     arriving_audio_format,
 +    preferred_pcm_sample_rate,
-     realtime_pcm_pacer,
-     resample_pcm_audio,
-     resolve_output_player_ids,
-@@ -1238,6 +1240,7 @@ class StreamsAudio:
-         content_sample_rate: int,
+     audio_source_silence_keepalive,
+     build_concat_filelist,
+     calculate_content_length,
+@@ -341,7 +342,7 @@ def _item_sample_rate(player: PlayerProtocol, streamdetails: StreamDetails) -> i
+     # fall back to the lowest supported rate instead of a hardcoded 48 kHz that
+     # the player may not actually support.
+     return max(
+-        (r for r in supported_sample_rates if r <= streamdetails.audio_format.sample_rate),
++        (r for r in supported_sample_rates if r <= preferred_pcm_sample_rate(arriving_audio_format(streamdetails))),
+         default=min(supported_sample_rates),
+     )
+ 
+@@ -1457,6 +1458,7 @@ class StreamsAudio:
          content_bit_depth: int,
          media_type: MediaType = MediaType.UNKNOWN,
+         source_bit_depth: int = 16,
 +        content_channels: int = 2,
      ) -> AudioFormat:
-         """Parse (player specific) output format details for given format string."""
-         content_type: ContentType = ContentType.try_parse(output_format_str)
-@@ -1264,11 +1267,17 @@ class StreamsAudio:
+         """
+         Parse (player specific) output format details for given format string.
+@@ -1480,6 +1482,7 @@ class StreamsAudio:
+             content_bit_depth,
+             media_type,
+             source_bit_depth,
++            content_channels,
+         )
+ 
+     def get_output_channels(self, player: PlayerProtocol | None, protocol_id: str) -> str:
+@@ -1526,6 +1529,7 @@ class StreamsAudio:
+             INTERNAL_PCM_FORMAT.bit_depth,
+             streamdetails.media_type,
+             bit_depth_of_source(streamdetails),
++            min(arriving_audio_format(streamdetails).channels, 8),
+         )
+ 
+     async def select_pcm_format(
+@@ -1560,14 +1564,17 @@ class StreamsAudio:
+             crossfade_enabled,
+             overlay_active,
+         )
++        source_channels = arriving_audio_format(streamdetails).channels
++        output_channels = (
++            min(source_channels, 8)
++            if self.get_output_channels(player, player.protocol_id) == "multichannel"
++            else min(source_channels, 2)
++        )
+         pcm_format = AudioFormat(
+             sample_rate=output_sample_rate,
+             content_type=content_type,
+             bit_depth=bit_depth,
+-            # fold surround sources down to stereo right at the decode step: no
+-            # output format carries more than two channels, so a wider PCM format
+-            # only makes every bytes-to-seconds sum on the stream come out short
+-            channels=min(streamdetails.audio_format.channels, 2),
++            channels=output_channels,
+         )
+         if crossfade_enabled or overlay_active:
+             pcm_format.channels = 2
+@@ -1628,7 +1635,7 @@ class StreamsAudio:
+         # anchor the flow at the starting track's sample rate; if the player doesn't
+         # natively support it, upsample to the closest higher supported rate
+         target_rate = (
+-            start_streamdetails.audio_format.sample_rate
++            preferred_pcm_sample_rate(arriving_audio_format(start_streamdetails))
+             if start_streamdetails
+             else (
+                 fallback_sample_rate
+@@ -1641,11 +1648,19 @@ class StreamsAudio:
+         content_type, bit_depth = self._pick_pcm_bit_depth(
+             players, start_streamdetails, crossfade_enabled, overlay_active
+         )
++        output_channels = (
++            min(arriving_audio_format(start_streamdetails).channels, 8)
++            if start_streamdetails
++            and self.get_output_channels(player, player.protocol_id) == "multichannel"
++            else 2
++        )
++        if crossfade_enabled or overlay_active:
++            output_channels = 2
+         return AudioFormat(
+             content_type=content_type,
+             sample_rate=output_sample_rate,
+             bit_depth=bit_depth,
+-            channels=2,
++            channels=output_channels,
+         )
+ 
+     async def get_audio_source_stream(
+@@ -2583,6 +2598,7 @@ class StreamsAudio:
+         pcm_format: AudioFormat,
+         session_id: str | None = None,
+         consumer_connected: Callable[[], bool] | None = None,
++        preserve_source_channels: bool = False,
+     ) -> AsyncGenerator[bytes]:
+         """
+         Get a flow stream of all tracks in the queue as raw PCM audio.
+@@ -2597,6 +2613,7 @@ class StreamsAudio:
+         :param consumer_connected: Reports whether the consumer of this stream is still
+             connected; once it reports False, the stream ends before its next item and
+             does not report the queue completed.
++        :param preserve_source_channels: Restart the flow before a change of channel count.
+         """
+         assert pcm_format.content_type.is_pcm()
+         queue_track = None
+@@ -2709,7 +2726,11 @@ class StreamsAudio:
+                 # yet, and while the fade into it is still being built
+                 self._item_claims.move_claim(flow_claim, queue_track)
+ 
+-                if self._flow_stream_needs_restart(queue_track):
++                required_channels = (
++                    pcm_format.channels if preserve_source_channels and queue_track is not start_queue_item
++                    and crossfade_mode == CrossfadeMode.DISABLED and not overlay_active(queue) else None
++                )
++                if self._flow_stream_needs_restart(queue_track, required_channels):
+                     break
+ 
+                 if queue_track.streamdetails is None:
+@@ -5433,6 +5454,7 @@ class StreamsAudio:
+         content_bit_depth: int,
+         media_type: MediaType,
+         source_bit_depth: int,
++        content_channels: int = 2,
+     ) -> AudioFormat:
+         """
+         Return the format audio is encoded in for a player, see `get_output_format`.
+@@ -5476,11 +5498,17 @@ class StreamsAudio:
              content_type = ContentType.from_bit_depth(output_bit_depth)
  
-         output_channels_str = self._get_output_channels(player, player.player_id)
+         output_channels_str = self.get_output_channels(player, player.protocol_id)
 +        if output_channels_str == "multichannel":
 +            output_channels = min(max(content_channels, 1), 8)
 +            if content_type == ContentType.MP3:
@@ -55,118 +165,7 @@ index 293ef3ed1..2aba76b09 100644
          )
          fmt.bit_rate = get_bit_rate(fmt)
          return fmt
-@@ -1287,7 +1296,8 @@ class StreamsAudio:
-         rate the player supports that is <= the source rate, so the source is never
-         upsampled. The bit depth follows the source unless audio processing
-         (crossfade, volume normalization, DSP) is active — those need F32 headroom
--        to avoid clipping/precision loss. Surround sources are folded down to stereo.
-+        to avoid clipping/precision loss. Output channels follow the player's channel
-+        setting; crossfade remains stereo.
-         Realtime AudioSource items skip all processing and get a pure passthrough
-         format (source rate/bit depth when the player supports them).
- 
-@@ -1299,12 +1309,13 @@ class StreamsAudio:
-         if streamdetails.media_type == MediaType.AUDIO_SOURCE:
-             return self._select_audio_source_pcm_format(player, streamdetails)
-         supported_sample_rates = [sr for sr, _ in player.get_supported_sample_rates()]
-+        source_sample_rate = preferred_pcm_sample_rate(arriving_audio_format(streamdetails))
-         # snap-down: pick the highest supported rate <= source. when the source rate
-         # is below every supported rate (e.g. 22 kHz content on a 44.1k-only player),
-         # fall back to the lowest supported rate instead of a hardcoded 48 kHz that
-         # the player may not actually support.
-         output_sample_rate = max(
--            (r for r in supported_sample_rates if r <= streamdetails.audio_format.sample_rate),
-+            (r for r in supported_sample_rates if r <= source_sample_rate),
-             default=min(supported_sample_rates),
-         )
-         content_type, bit_depth = self._pick_pcm_bit_depth(
-@@ -1313,14 +1324,17 @@ class StreamsAudio:
-             crossfade_enabled,
-             overlay_active,
-         )
-+        source_channels = arriving_audio_format(streamdetails).channels
-+        output_channels = (
-+            min(source_channels, 8)
-+            if self._get_output_channels(player, player.player_id) == "multichannel"
-+            else min(source_channels, 2)
-+        )
-         pcm_format = AudioFormat(
-             sample_rate=output_sample_rate,
-             content_type=content_type,
-             bit_depth=bit_depth,
--            # fold surround sources down to stereo right at the decode step: no
--            # output format carries more than two channels, so a wider PCM format
--            # only makes every bytes-to-seconds sum on the stream come out short
--            channels=min(streamdetails.audio_format.channels, 2),
-+            channels=output_channels,
-         )
-         if crossfade_enabled or overlay_active:
-             pcm_format.channels = 2
-@@ -1399,7 +1413,7 @@ class StreamsAudio:
-             # sample rate; if the player doesn't natively support it, upsample to the
-             # closest higher supported rate
-             target_rate = (
--                start_streamdetails.audio_format.sample_rate
-+                preferred_pcm_sample_rate(arriving_audio_format(start_streamdetails))
-                 if start_streamdetails
-                 else (
-                     fallback_sample_rate
-@@ -1412,11 +1426,19 @@ class StreamsAudio:
-         content_type, bit_depth = self._pick_pcm_bit_depth(
-             players, start_streamdetails, crossfade_enabled, overlay_active
-         )
-+        output_channels = (
-+            min(arriving_audio_format(start_streamdetails).channels, 8)
-+            if start_streamdetails
-+            and self._get_output_channels(player, player.player_id) == "multichannel"
-+            else 2
-+        )
-+        if crossfade_enabled or overlay_active:
-+            output_channels = 2
-         return AudioFormat(
-             content_type=content_type,
-             sample_rate=output_sample_rate,
-             bit_depth=bit_depth,
--            channels=2,
-+            channels=output_channels,
-         )
- 
-     async def get_audio_source_stream(
-@@ -2335,6 +2357,11 @@ class StreamsAudio:
-         flow_mode_sample_rate_conf, flow_supported_sample_rates = self._flow_restart_context(
-             queue.queue_id, protocol_player
-         )
-+        preserve_flow_channels = (
-+            self._get_output_channels(protocol_player, queue.queue_id) == "multichannel"
-+            and crossfade_mode == CrossfadeMode.DISABLED
-+            and not overlay_active(queue)
-+        )
-         # note: get_crossfade_mode() already falls back to standard when smart fades aren't
-         # available (no analysis provider / minimal buffer), so crossfade_mode is safe to use.
-         self.logger.info(
-@@ -2392,6 +2419,7 @@ class StreamsAudio:
-                     flow_supported_sample_rates,
-                     flow_mode_sample_rate_conf,
-                     is_first_track=queue_track is start_queue_item,
-+                    preserve_channels=preserve_flow_channels,
-                 ):
-                     break
- 
-@@ -4616,7 +4644,12 @@ class StreamsAudio:
-         # the depth the audio arrives in, not the one the source claims: a
-         # provider that decoded on our behalf may advertise a narrower format
-         # for display, and narrowing the stream to that would truncate it
--        bit_depth = arriving_audio_format(streamdetails).bit_depth
-+        source_format = arriving_audio_format(streamdetails)
-+        if is_dsd_audio_format(source_format):
-+            # DSD's packed 8-bit storage units are not 8-bit PCM samples. FFmpeg
-+            # decodes the stream to PCM before it enters the shared buffer.
-+            return ContentType.PCM_S24LE, 24
-+        bit_depth = source_format.bit_depth
-         return ContentType.from_bit_depth(bit_depth), bit_depth
- 
-     def _select_audio_source_pcm_format(
-@@ -4632,8 +4665,8 @@ class StreamsAudio:
+@@ -5578,8 +5606,8 @@ class StreamsAudio:
          channel count whenever the player can accept them; if the player does
          not support the source's sample rate, it is snapped down to the
          closest supported rate. No F32 widening — realtime sources skip every
@@ -177,7 +176,7 @@ index 293ef3ed1..2aba76b09 100644
  
          :param player: The player requesting the stream.
          :param streamdetails: Stream details for the AudioSource item.
-@@ -4648,7 +4681,7 @@ class StreamsAudio:
+@@ -5594,7 +5622,7 @@ class StreamsAudio:
          # that decoded on our behalf may advertise a narrower format for display, and
          # narrowing the stream to that would truncate it
          source_format = arriving_audio_format(streamdetails)
@@ -186,112 +185,58 @@ index 293ef3ed1..2aba76b09 100644
          if source_rate in resolved_sample_rates:
              output_sample_rate = source_rate
          else:
-@@ -4660,10 +4693,11 @@ class StreamsAudio:
-             content_type=ContentType.from_bit_depth(source_format.bit_depth),
-             sample_rate=output_sample_rate,
-             bit_depth=source_format.bit_depth,
--            # a realtime source may announce more channels than anything downstream can
--            # carry (a VBAN stream can be configured up to 8), and player handoff formats
--            # copy this count straight through, so fold it here
--            channels=min(source_format.channels, 2),
-+            channels=(
-+                min(source_format.channels, 8)
-+                if self._get_output_channels(player, player.player_id) == "multichannel"
-+                else min(source_format.channels, 2)
-+            ),
+@@ -5612,11 +5640,12 @@ class StreamsAudio:
+             channels=min(source_format.channels, 2),
          )
  
-     def _flow_restart_context(
-@@ -4700,6 +4734,7 @@ class StreamsAudio:
-         supported_sample_rates: list[int],
-         flow_mode_sample_rate_conf: str,
-         is_first_track: bool,
-+        preserve_channels: bool = False,
-     ) -> bool:
+-    def _flow_stream_needs_restart(self, queue_track: QueueItem) -> bool:
++    def _flow_stream_needs_restart(self, queue_track: QueueItem, required_channels: int | None = None) -> bool:
          """
          Return True if the upcoming queue track requires exiting the flow stream.
-@@ -4722,6 +4757,7 @@ class StreamsAudio:
-         :param supported_sample_rates: Sorted list of the player's supported rates.
-         :param flow_mode_sample_rate_conf: The flow mode sample rate config value.
-         :param is_first_track: Whether this is the first track of the flow stream.
-+        :param preserve_channels: Whether channel-count changes require a new flow stream.
-         """
-         # live audio (radio, plugin or audio source) cannot be flowed; let the
-         # queue controller fall back to single-item streaming for this item
-@@ -4737,7 +4773,22 @@ class StreamsAudio:
  
-         if is_first_track or queue_track.streamdetails is None:
-             return False
--        raw_next_rate = queue_track.streamdetails.audio_format.sample_rate
-+        if preserve_channels:
-+            next_channels = min(
-+                arriving_audio_format(queue_track.streamdetails).channels,
-+                8,
-+            )
-+            if next_channels != pcm_format.channels:
-+                self.logger.info(
-+                    "Track %s (%s) channel count %s differs from flow channel count %s "
-+                    "- breaking out to restart flow stream",
-+                    queue_track.queue_item_id,
-+                    queue_track.name,
-+                    next_channels,
-+                    pcm_format.channels,
-+                )
-+                return True
-+        raw_next_rate = preferred_pcm_sample_rate(arriving_audio_format(queue_track.streamdetails))
-         if not raw_next_rate or not supported_sample_rates:
-             return False
-         effective_next_rate = _snap_supported_rate_up(raw_next_rate, supported_sample_rates)
+         :param queue_track: The upcoming queue item.
++        :param required_channels: Preserve channel count when a stream opts in.
+         """
+         # live audio (radio or plugin) cannot be flowed; let the
+         # queue controller fall back to single-item streaming for this item
+@@ -5629,7 +5658,11 @@ class StreamsAudio:
+                 queue_track.media_type,
+             )
+             return True
+-        return False
++        return bool(
++            required_channels is not None and queue_track.streamdetails is not None
++            and min(arriving_audio_format(queue_track.streamdetails).channels, 8)
++            != required_channels
++        )
+ 
+     async def _resolve_overlay_input(
+         self, queue: PlayerQueue
 diff --git a/music_assistant/controllers/streams/audio_analysis.py b/music_assistant/controllers/streams/audio_analysis.py
-index 8ad131b95..4a750ea15 100644
+index 900946ffcc869c1cc5281a5814369a3ba36ff371..182a20345f870136baec3696b14973beeb41a8a7 100644
 --- a/music_assistant/controllers/streams/audio_analysis.py
 +++ b/music_assistant/controllers/streams/audio_analysis.py
-@@ -19,7 +19,7 @@ from music_assistant_models.auth import Scope
- from music_assistant_models.background_task import TaskSchedule
- from music_assistant_models.enums import ContentType, MediaType, ProviderType, StreamType
- from music_assistant_models.errors import ProviderUnavailableError
--from music_assistant_models.media_items import AudioMetadata
-+from music_assistant_models.media_items import AudioFormat, AudioMetadata
- 
- from music_assistant.constants import (
-     CONF_BACKGROUND_SCAN_CONCURRENCY,
-@@ -34,6 +34,7 @@ from music_assistant.controllers.streams.audio_buffer import AudioBufferDiscarde
+@@ -54,6 +54,7 @@ from music_assistant.controllers.streams.constants import (
+ )
+ from music_assistant.controllers.streams.stream_sources import rank_provider_mappings
  from music_assistant.helpers.api import api_command
++from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
  from music_assistant.helpers.audio import pcm_container_bit_depth
  from music_assistant.helpers.datetime import local_clock_time_to_utc, utc_timestamp
-+from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
- from music_assistant.helpers.json import json_dumps, json_loads
  from music_assistant.helpers.util import inference_thread_budget, is_arm
- from music_assistant.models.audio_analysis import AudioAnalysisData
-@@ -89,7 +90,7 @@ LOGGER = logging.getLogger(f"{MASS_LOGGER_NAME}.audio_analysis")
- if TYPE_CHECKING:
-     from datetime import datetime
- 
--    from music_assistant_models.media_items import AudioFormat, Track
-+    from music_assistant_models.media_items import Track
-     from music_assistant_models.streamdetails import StreamDetails
- 
-     from music_assistant.controllers.streams.audio_buffer import AudioBuffer
-@@ -212,6 +213,18 @@ def _nice_analysis_worker() -> None:
-         os.setpriority(os.PRIO_PROCESS, 0, ANALYSIS_THREAD_NICE)
+@@ -334,6 +335,11 @@ class _RadioAnalysis:
+     pending: tuple[StreamMetadata, AudioAnalysisProvider, float] | None = None
  
  
 +def _analysis_pcm_format(pcm_format: AudioFormat) -> AudioFormat:
-+    """Keep playback PCM intact while limiting analyzer input to mono or stereo."""
-+    if pcm_format.channels <= 2:
-+        return pcm_format
-+    return AudioFormat(
-+        content_type=pcm_format.content_type,
-+        sample_rate=pcm_format.sample_rate,
-+        bit_depth=pcm_format.bit_depth,
-+        channels=2,
-+    )
++    """Feed stereo to analyzers without changing the playback buffer."""
++    return dataclasses.replace(pcm_format, channels=2) if pcm_format.channels > 2 else pcm_format
 +
 +
- class AudioAnalysisController:
+ class AudioAnalysisController(AudioAnalysisDatabaseMixin):
      """Controller that distributes PCM chunks to all registered AudioAnalysisProviders."""
  
-@@ -373,8 +386,9 @@ class AudioAnalysisController:
+@@ -516,8 +522,9 @@ class AudioAnalysisController(AudioAnalysisDatabaseMixin):
              )
              return
  
@@ -302,203 +247,219 @@ index 8ad131b95..4a750ea15 100644
          )
          if not provider_ids:
              self.logger.debug("No providers accepted analysis for %s", session_key)
-@@ -1496,13 +1510,16 @@ class AudioAnalysisController:
-         start_chunk = audio_buffer.first_buffered_chunk
+@@ -2323,7 +2330,8 @@ class AudioAnalysisController(AudioAnalysisDatabaseMixin):
+         """
          cursor = start_chunk
          completed = False
 -        try:
-+
-+        async def _iter_input_chunks() -> AsyncGenerator[bytes]:
-+            """Read retained playback PCM without advancing or evicting its buffer."""
-+            nonlocal cursor, completed
-             while session_key in self._active_sessions:
++        async def source() -> AsyncGenerator[bytes]:
++            nonlocal completed, cursor
+             while prov_id in self._active_sessions.get(session_key, ()):
                  try:
                      chunk = await audio_buffer.read_chunk_for_analysis(cursor)
-                 except AudioBufferEOF:
-                     completed = True
--                    break
-+                    return
-                 except AudioBufferDiscarded:
-                     self.logger.debug(
-                         "Analysis fell behind the playback buffer for %s (chunk %d evicted); "
-@@ -1510,14 +1527,44 @@ class AudioAnalysisController:
-                         session_key,
-                         cursor,
-                     )
--                    break
-+                    return
-                 except Exception as err:
+@@ -2342,10 +2350,36 @@ class AudioAnalysisController(AudioAnalysisDatabaseMixin):
+                 except Exception as err:  # noqa: BLE001 - the source's own error ends only the analysis
                      self.logger.debug("Analysis read failed for %s: %s", session_key, err)
--                    break
--                await self._distribute_chunk(
--                    session_key, chunk, max_interval=CHUNK_HANG_GUARD_SECONDS
+                     break
+-                await self._process_chunk(
+-                    session_key, prov_id, chunk, max_interval=CHUNK_HANG_GUARD_SECONDS
 -                )
-+                    return
                  cursor += 1
 +                yield chunk
 +
++        input_format = audio_buffer.pcm_format
 +        try:
-+            input_format = audio_buffer.pcm_format
-+            analysis_format = _analysis_pcm_format(input_format)
-+            if analysis_format.channels == input_format.channels:
-+                async for chunk in _iter_input_chunks():
-+                    await self._distribute_chunk(
-+                        session_key, chunk, max_interval=CHUNK_HANG_GUARD_SECONDS
++            if input_format.channels <= 2:
++                async for chunk in source():
++                    await self._process_chunk(
++                        session_key, prov_id, chunk, max_interval=CHUNK_HANG_GUARD_SECONDS
 +                    )
 +            else:
-+                pcm_bytes_per_second = analysis_format.pcm_sample_size
++                output_format = _analysis_pcm_format(input_format)
++                size = output_format.pcm_sample_size
 +                pending = bytearray()
 +                async for chunk in get_ffmpeg_stream(
-+                    audio_input=_iter_input_chunks(),
-+                    input_format=input_format,
-+                    output_format=analysis_format,
++                    audio_input=source(), input_format=input_format, output_format=output_format,
 +                ):
 +                    pending.extend(chunk)
-+                    while len(pending) >= pcm_bytes_per_second:
-+                        analysis_chunk = bytes(pending[:pcm_bytes_per_second])
-+                        del pending[:pcm_bytes_per_second]
-+                        await self._distribute_chunk(
-+                            session_key,
-+                            analysis_chunk,
-+                            max_interval=CHUNK_HANG_GUARD_SECONDS,
-+                        )
-+                if pending:
-+                    await self._distribute_chunk(
-+                        session_key, bytes(pending), max_interval=CHUNK_HANG_GUARD_SECONDS
-+                    )
-+        except Exception as err:
-+            self.logger.debug("Analysis PCM conversion failed for %s: %s", session_key, err)
++                    while len(pending) >= size:
++                        if prov_id not in self._active_sessions.get(session_key, ()):
++                            return
++                        await self._process_chunk(session_key, prov_id, bytes(pending[:size]),
++                                                  max_interval=CHUNK_HANG_GUARD_SECONDS)
++                        del pending[:size]
++                if pending and prov_id in self._active_sessions.get(session_key, ()):
++                    await self._process_chunk(session_key, prov_id, bytes(pending),
++                                              max_interval=CHUNK_HANG_GUARD_SECONDS)
++        except Exception:
++            completed = False
++            raise
          finally:
-             self._workers.pop(session_key, None)
-             self._session_queues.pop(session_key, None)
+             # one chunk equals one second of audio
+             received_seconds = cursor - start_chunk
 diff --git a/music_assistant/controllers/streams/audio_buffer.py b/music_assistant/controllers/streams/audio_buffer.py
-index b37a05ad8..ce2fc2d0b 100644
+index 3211bea9d792e405aaaaf05ca8d9e55ab3d00b3c..f92ea62c860bbdb79cbe578d6b365446ca73dcf6 100644
 --- a/music_assistant/controllers/streams/audio_buffer.py
 +++ b/music_assistant/controllers/streams/audio_buffer.py
-@@ -31,6 +31,7 @@ from music_assistant.controllers.streams.constants import (
-     BUFFER_SIZE_MAP,
+@@ -35,6 +35,7 @@ from music_assistant.controllers.streams.constants import (
      CONF_BUFFER_SIZE,
      CONF_BUFFER_SIZE_DEFAULT,
+     DSD_BUFFER_MAX_BYTES,
 +    MAX_BUFFER_SIZE_BYTES,
+     PLAYED_AUDIO_RETENTION,
      RADIO_BUFFER_SIZE,
      REALTIME_COLD_START_BANK,
-     REALTIME_COLD_START_MAX_REMAINING,
-@@ -39,7 +40,12 @@ from music_assistant.controllers.streams.constants import (
-     BufferMode,
-     BufferSize,
- )
--from music_assistant.helpers.audio import arriving_audio_format, pcm_container_bit_depth
-+from music_assistant.helpers.audio import (
-+    arriving_audio_format,
-+    is_dsd_audio_format,
-+    pcm_container_bit_depth,
-+    preferred_pcm_sample_rate,
-+)
- from music_assistant.helpers.ffmpeg import get_ffmpeg_stream
- from music_assistant.models.music_provider import MusicProvider
- 
-@@ -98,9 +104,14 @@ class AudioBuffer:
-         """
+@@ -183,9 +184,7 @@ class AudioBuffer:
          self.pcm_format = pcm_format
          self.is_realtime = is_realtime
+         self.is_live_stream = is_live_stream
 -        self.max_size_seconds = (
-+        configured_max_size = (
-             RADIO_BUFFER_SIZE if mode == BufferMode.ROLLING else BUFFER_SIZE_MAP[buffer_size]
-         )
-+        # The duration presets alone can retain gigabytes of high-resolution
-+        # multichannel PCM. Bound each buffer by bytes while preserving the selected
-+        # duration for smaller formats.
-+        max_size_by_memory = MAX_BUFFER_SIZE_BYTES // max(1, pcm_format.pcm_sample_size)
-+        self.max_size_seconds = min(configured_max_size, max(1, max_size_by_memory))
+-            RADIO_BUFFER_SIZE if mode == BufferMode.ROLLING else BUFFER_SIZE_MAP[buffer_size]
+-        )
++        self.max_size_seconds = _max_buffer_seconds(pcm_format, mode, buffer_size)
          self.mode = mode
-         self._ready_threshold = ready_threshold
          self._ready_at_chunk = ready_threshold  # updated by get_buffer to account for seek
-@@ -916,13 +927,18 @@ def _buffer_pcm_format(streamdetails: StreamDetails) -> AudioFormat:
-     :param streamdetails: The stream the buffer is for.
+         self._chunks: deque[bytes] = deque()
+@@ -1108,7 +1107,7 @@ def _new_buffer(
+         ready_threshold = 2
+ 
+     # Limit DSD retention without reducing decoded precision or sample rate.
+-    max_size = RADIO_BUFFER_SIZE if mode == BufferMode.ROLLING else BUFFER_SIZE_MAP[buffer_size]
++    max_size = _max_buffer_seconds(pcm_format, mode, buffer_size)
+     if is_dsd_stream(streamdetails):
+         max_size = min(
+             max_size, max(1, DSD_BUFFER_MAX_BYTES[buffer_size] // pcm_format.pcm_sample_size)
+@@ -1166,6 +1165,12 @@ def _new_buffer(
+     return audio_buffer, buffer_seek_seconds
+ 
+ 
++def _max_buffer_seconds(pcm_format: AudioFormat, mode: BufferMode, buffer_size: str) -> int:
++    """Retain the duration preset unless decoded PCM reaches the per-buffer byte cap."""
++    configured = RADIO_BUFFER_SIZE if mode == BufferMode.ROLLING else BUFFER_SIZE_MAP[buffer_size]
++    return min(configured, max(1, MAX_BUFFER_SIZE_BYTES // max(1, pcm_format.pcm_sample_size)))
++
++
+ def _buffer_pcm_format(streamdetails: StreamDetails) -> AudioFormat:
+     """
+     Return the PCM format a buffer for these streamdetails holds.
+diff --git a/music_assistant/controllers/streams/constants.py b/music_assistant/controllers/streams/constants.py
+index 98c13c70d02d6f69ed6b5f031011d576210404d0..a1039759afc40139372aeceef611f1f45e6bbce3 100644
+--- a/music_assistant/controllers/streams/constants.py
++++ b/music_assistant/controllers/streams/constants.py
+@@ -89,6 +89,8 @@ BUFFER_SIZE_MAP: Final[dict[str, int]] = {
+ 
+ # DSD retains high-rate F32 PCM. Bound each buffer's payload as well as its duration;
+ # current and next-track buffers can coexist on the hosts eligible for each preset.
++MAX_BUFFER_SIZE_BYTES: Final[int] = 256 * 1024 * 1024
++
+ DSD_BUFFER_MAX_BYTES: Final[dict[str, int]] = {
+     BufferSize.MINIMAL: 64 * 1024 * 1024,
+     BufferSize.BALANCED: 128 * 1024 * 1024,
+diff --git a/music_assistant/controllers/streams/controller.py b/music_assistant/controllers/streams/controller.py
+index 1e5fbe5c81e877b7aed4ce0b4152ea817a3f13fb..ef508580e8d920ac62485668023d6a7c3fea37ee 100644
+--- a/music_assistant/controllers/streams/controller.py
++++ b/music_assistant/controllers/streams/controller.py
+@@ -1565,6 +1565,7 @@ class StreamsController(CoreController):
+             player=player,
+             content_sample_rate=pcm_format.sample_rate,
+             content_bit_depth=pcm_format.bit_depth,
++            content_channels=pcm_format.channels,
+             media_type=queue_item.media_type,
+             source_bit_depth=bit_depth_of_source(queue_item.streamdetails),
+         )
+@@ -1922,6 +1923,7 @@ class StreamsController(CoreController):
+             player=player,
+             content_sample_rate=flow_pcm_format.sample_rate,
+             content_bit_depth=flow_pcm_format.bit_depth,
++            content_channels=flow_pcm_format.channels,
+             media_type=start_queue_item.media_type,
+             source_bit_depth=(
+                 bit_depth_of_source(start_queue_item.streamdetails)
+@@ -1933,6 +1935,10 @@ class StreamsController(CoreController):
+             mix_overlay=mix_overlay,
+             pcm_format=flow_pcm_format,
+             output_format=output_format,
++            preserve_source_channels=(
++                self.audio.get_output_channels(player, player.protocol_id) == "multichannel"
++                and not mix_overlay and not self.flow_stream_blends_items(queue, start_queue_item)
++            ),
+         )
+ 
+     async def _stream_flow(
+@@ -2015,6 +2021,7 @@ class StreamsController(CoreController):
+             plan.mix_overlay,
+             session_id,
+             lambda: request.transport is not None,
++            preserve_source_channels=plan.preserve_source_channels,
+         )
+         audio_bytes = self._player_encode(
+             flow_stream,
+@@ -2947,7 +2954,8 @@ class StreamsController(CoreController):
+         :param session_id: The playback session the stream belongs to.
+         """
+         flow_stream = self._flow_audio_input(
+-            queue, start_queue_item, plan.pcm_format, plan.mix_overlay, session_id, live.wanted
++            queue, start_queue_item, plan.pcm_format, plan.mix_overlay, session_id, live.wanted,
++            preserve_source_channels=plan.preserve_source_channels,
+         )
+         encode = self._encode_live(
+             live,
+@@ -3169,6 +3177,7 @@ class StreamsController(CoreController):
+         mix_overlay: bool,
+         session_id: str | None,
+         consumer_connected: Callable[[], bool] | None = None,
++        preserve_source_channels: bool = False,
+     ) -> AsyncGenerator[bytes]:
+         """
+         Return the audio of the flow stream of a queue, as PCM.
+@@ -3186,6 +3195,7 @@ class StreamsController(CoreController):
+             pcm_format=pcm_format,
+             session_id=session_id,
+             consumer_connected=consumer_connected,
++            preserve_source_channels=preserve_source_channels or (pcm_format.channels > 2 and not mix_overlay),
+         )
+         if mix_overlay:
+             flow_stream = self.audio.get_overlay_mixed_stream(queue, flow_stream, pcm_format)
+@@ -3709,6 +3719,7 @@ class _FlowStreamPlan:
+     mix_overlay: bool
+     pcm_format: AudioFormat
+     output_format: AudioFormat
++    preserve_source_channels: bool = False
+ 
+ 
+ def _icy_metadata_block(
+diff --git a/music_assistant/helpers/audio.py b/music_assistant/helpers/audio.py
+index 218217d66885f22534b9993b0ee5f658aee00696..7f6bf71e5ec62b9917a8173eb0e832bf8fce5f86 100644
+--- a/music_assistant/helpers/audio.py
++++ b/music_assistant/helpers/audio.py
+@@ -757,6 +757,7 @@ def decoded_pcm_format(streamdetails: StreamDetails) -> AudioFormat:
+     :param streamdetails: The stream whose decoded PCM format is required.
      """
      arriving = arriving_audio_format(streamdetails)
-+    sample_rate = preferred_pcm_sample_rate(arriving)
-+    bit_depth = pcm_container_bit_depth(arriving.bit_depth)
-+    if is_dsd_audio_format(arriving):
-+        # DSD is stored in packed one-bit bytes; the decoded buffer is 24-bit PCM.
-+        # FFmpeg exposes DSD64 at 352.8 kHz (one sample per byte); the selected
-+        # PCM target is 176.4 kHz to keep the buffer size practical.
-+        bit_depth = 24
++    channels = min(arriving.channels, 2 if streamdetails.media_type == MediaType.RADIO else 8)
+     if is_dsd_stream(streamdetails):
+         # DSF's probed 8-bit depth maps to S32 output but still sizes chunks as
+         # 8-bit PCM. Request F32 with matching accounting, also preserving the
+@@ -766,13 +767,13 @@ def decoded_pcm_format(streamdetails: StreamDetails) -> AudioFormat:
+             codec_type=ContentType.PCM_F32LE,
+             sample_rate=arriving.sample_rate,
+             bit_depth=32,
+-            channels=min(arriving.channels, 2),
++            channels=channels,
+         )
      return AudioFormat(
--        content_type=ContentType.from_bit_depth(arriving.bit_depth),
--        sample_rate=arriving.sample_rate,
--        bit_depth=pcm_container_bit_depth(arriving.bit_depth),
--        # buffer the stereo fold of a surround source, so audio analysis measures
--        # the same audio that is played back rather than the untouched surround mix
+         content_type=ContentType.from_bit_depth(arriving.bit_depth),
+         sample_rate=arriving.sample_rate,
+         bit_depth=pcm_container_bit_depth(arriving.bit_depth),
 -        channels=min(arriving.channels, 2),
-+        content_type=ContentType.from_bit_depth(bit_depth),
-+        sample_rate=sample_rate,
-+        bit_depth=bit_depth,
-+        channels=min(arriving.channels, 8),
++        channels=channels,
      )
  
  
-diff --git a/music_assistant/controllers/streams/constants.py b/music_assistant/controllers/streams/constants.py
-index d9133647f..1ad22af07 100644
---- a/music_assistant/controllers/streams/constants.py
-+++ b/music_assistant/controllers/streams/constants.py
-@@ -55,6 +55,10 @@ BUFFER_SIZE_MAP: Final[dict[str, int]] = {
-     BufferSize.MAXIMUM: 1200,
- }
- 
-+# Keep high-resolution and multichannel PCM buffers from consuming multiple gigabytes.
-+# This is per buffer; the configured duration still applies when it fits under the cap.
-+MAX_BUFFER_SIZE_BYTES: Final[int] = 256 * 1024 * 1024
-+
- # Buffer size for radio streams (short rolling buffer)
- RADIO_BUFFER_SIZE: Final[int] = 15
- 
-diff --git a/music_assistant/controllers/streams/controller.py b/music_assistant/controllers/streams/controller.py
-index 3935e186e..c5c4f6913 100644
---- a/music_assistant/controllers/streams/controller.py
-+++ b/music_assistant/controllers/streams/controller.py
-@@ -841,6 +841,7 @@ class StreamsController(CoreController):
-                 content_sample_rate=pcm_format.sample_rate,
-                 content_bit_depth=pcm_format.bit_depth,
-                 media_type=queue_item.media_type,
-+                content_channels=pcm_format.channels,
-             )
- 
-             # prepare request, add some DLNA/UPNP compatible headers
-@@ -1258,6 +1259,7 @@ class StreamsController(CoreController):
-             content_sample_rate=flow_pcm_format.sample_rate,
-             content_bit_depth=flow_pcm_format.bit_depth,
-             media_type=start_queue_item.media_type,
-+            content_channels=flow_pcm_format.channels,
-         )
-         # work out ICY metadata support
-         icy_preference = self.mass.config.get_raw_player_config_value(
-@@ -1921,6 +1923,7 @@ class StreamsController(CoreController):
-             content_sample_rate=pcm_format.sample_rate,
-             content_bit_depth=pcm_format.bit_depth,
-             media_type=MediaType.AUDIO_SOURCE,
-+            content_channels=pcm_format.channels,
-         )
-         resp = web.StreamResponse(
-             status=200,
-diff --git a/music_assistant/helpers/audio.py b/music_assistant/helpers/audio.py
-index 3844ccec5..df00b6b09 100644
---- a/music_assistant/helpers/audio.py
-+++ b/music_assistant/helpers/audio.py
-@@ -764,6 +764,25 @@ def pcm_container_bit_depth(bit_depth: int) -> int:
+@@ -785,6 +786,15 @@ def pcm_container_bit_depth(bit_depth: int) -> int:
      return bit_depth if bit_depth in (16, 24) else 32
  
  
-+def is_dsd_audio_format(audio_format: AudioFormat) -> bool:
-+    """Return whether an audio format carries DSD rather than PCM samples."""
-+    return audio_format.content_type == ContentType.DSF or audio_format.codec_type in {
-+        ContentType.DSD_LSBF,
-+        ContentType.DSD_MSBF,
-+        ContentType.DSD_LSBF_PLANAR,
-+        ContentType.DSD_MSBF_PLANAR,
-+    }
-+
-+
 +def preferred_pcm_sample_rate(audio_format: AudioFormat) -> int:
 +    """Return the selected PCM output rate for an audio format."""
 +    if is_dsd_audio_format(audio_format):
@@ -512,10 +473,10 @@ index 3844ccec5..df00b6b09 100644
      """Get the (estimated) bit rate for a given AudioFormat, if known."""
      if fmt.bit_rate:
 diff --git a/music_assistant/helpers/dsp.py b/music_assistant/helpers/dsp.py
-index fc86ed41f..5cf16a89f 100644
+index df3dad5ed9e6b001d8aacb206dc1214c0e8ae0ed..c7d56d91eb4f154dbd53e15c474db5ca66509bc4 100644
 --- a/music_assistant/helpers/dsp.py
 +++ b/music_assistant/helpers/dsp.py
-@@ -86,7 +86,7 @@ def filter_to_ffmpeg_params(
+@@ -86,7 +86,7 @@ def filter_to_ffmpeg_params(  # noqa: C901, PLR0912
          if dsp_filter.preamp and dsp_filter.preamp != 0 and not has_per_channel_preamp:
              filter_params.append(f"volume={dsp_filter.preamp}dB")
          # "volume" is handled for the whole audio stream only, so we'll use the pan filter instead
@@ -524,7 +485,7 @@ index fc86ed41f..5cf16a89f 100644
              channel_config = []
              all_channels = [AudioChannel.FL, AudioChannel.FR]
              for channel_id in all_channels:
-@@ -105,6 +105,8 @@ def filter_to_ffmpeg_params(
+@@ -105,6 +105,8 @@ def filter_to_ffmpeg_params(  # noqa: C901, PLR0912
  
              # Could potentially also be expanded for more than 2 channels
              filter_params.append("pan=stereo|" + "|".join(channel_config))
@@ -534,10 +495,10 @@ index fc86ed41f..5cf16a89f 100644
              if not b.enabled:
                  continue
 diff --git a/music_assistant/helpers/ffmpeg.py b/music_assistant/helpers/ffmpeg.py
-index 16015df99..5e9327810 100644
+index 13a6e07c8b465a077eaed3d51a3efb3e5d7885bc..b090f9f8a7d0402e6311625b789436cf0618de1f 100644
 --- a/music_assistant/helpers/ffmpeg.py
 +++ b/music_assistant/helpers/ffmpeg.py
-@@ -778,6 +778,12 @@ def _get_channel_layout_name(channels: int) -> str | None:
+@@ -977,6 +977,12 @@ def _get_channel_layout_name(channels: int) -> str | None:
          return "mono"
      if channels == 2:
          return "stereo"
@@ -551,10 +512,10 @@ index 16015df99..5e9327810 100644
      # and a named layout wins over -ac, so naming the wrong one would make FFmpeg misread the
      # stream as that layout. Left unnamed, it derives the default for the count itself.
 diff --git a/music_assistant/providers/filesystem_local/constants.py b/music_assistant/providers/filesystem_local/constants.py
-index 1a3b0448a..a04327c66 100644
+index cbd01e17387a00979a578bac8d3a766ac5ca5717..db6d0432e62bc231cba6491eee5c6fb6366956ec 100644
 --- a/music_assistant/providers/filesystem_local/constants.py
 +++ b/music_assistant/providers/filesystem_local/constants.py
-@@ -137,6 +137,7 @@ TRACK_EXTENSIONS = {
+@@ -168,6 +168,7 @@ TRACK_EXTENSIONS = {
      "mpg",
      "ac3",
      "ec3",
@@ -562,46 +523,31 @@ index 1a3b0448a..a04327c66 100644
      "aif",
      "oga",
      "dff",
-diff --git a/music_assistant/providers/squeezelite/provider.py b/music_assistant/providers/squeezelite/provider.py
-index aef884427..fc75e1dfb 100644
---- a/music_assistant/providers/squeezelite/provider.py
-+++ b/music_assistant/providers/squeezelite/provider.py
-@@ -223,6 +223,7 @@ class SqueezelitePlayerProvider(PlayerProvider):
-             content_sample_rate=stream.audio_format.sample_rate,  # Flow PCM sample rate
-             content_bit_depth=stream.audio_format.bit_depth,  # Flow PCM bit depth (32)
-             media_type=MediaType.FLOW_STREAM,
-+            content_channels=stream.audio_format.channels,
-         )
-         # squeezelite takes the PCM params from the Content-Type, not from the WAV header
-         resp = web.StreamResponse(
 diff --git a/music_assistant/translations/en.json b/music_assistant/translations/en.json
-index f67060567..2b7722e1f 100644
+index 8ff45200a09db9b8bcd98b5321d2d1c800e5e347..7951e8f3ef5d84aa710078e278f4a08ae0ff6579 100644
 --- a/music_assistant/translations/en.json
 +++ b/music_assistant/translations/en.json
-@@ -176,9 +176,10 @@
-   "common.config_entries.mute_control.options.follow_protocol": "Auto-select (based on active/preferred protocol)",
-   "common.config_entries.mute_control.options.native": "Native mute control",
-   "common.config_entries.mute_control.options.none": "None",
--  "common.config_entries.output_channels.description": "You can configure this player to play only the left or right channel, for example to create a stereo pair with 2 players.",
-+  "common.config_entries.output_channels.description": "Choose stereo for stereo or 2.1 systems, multichannel for a player that accepts surround PCM, or configure left, right, or mono output.",
-   "common.config_entries.output_channels.label": "Output Channel Mode",
+@@ -182,6 +182,7 @@
    "common.config_entries.output_channels.options.left": "Left channel only",
-+  "common.config_entries.output_channels.options.multichannel": "Multichannel (preserve source channels)",
    "common.config_entries.output_channels.options.mono": "Mono (both channels)",
    "common.config_entries.output_channels.options.right": "Right channel only",
++  "common.config_entries.output_channels.options.multichannel": "Multichannel (preserve source channels)",
    "common.config_entries.output_channels.options.stereo": "Stereo (both channels)",
+   "common.config_entries.password.description": "The password to authenticate to the remote server.",
+   "common.config_entries.password.label": "Password",
 diff --git a/tests/controllers/streams/test_audio_analysis_controller.py b/tests/controllers/streams/test_audio_analysis_controller.py
-index 3028a555c..f958c2b24 100644
+index bf35c1c634ef41d8782390b844f5c8a51bd35ab8..eac16783c87788311d56496c6c131035a2ddbe7e 100644
 --- a/tests/controllers/streams/test_audio_analysis_controller.py
 +++ b/tests/controllers/streams/test_audio_analysis_controller.py
-@@ -4,12 +4,14 @@ from __future__ import annotations
+@@ -4,6 +4,7 @@ from __future__ import annotations
  
  import asyncio
  import unittest.mock
 +from collections.abc import AsyncGenerator
+ from typing import TYPE_CHECKING
  from unittest.mock import AsyncMock, MagicMock
  
- import pytest
+@@ -11,6 +12,7 @@ import pytest
  from music_assistant_models.enums import ContentType, MediaType
  from music_assistant_models.media_items import AudioFormat
  
@@ -609,7 +555,7 @@ index 3028a555c..f958c2b24 100644
  from music_assistant.controllers.streams.audio_analysis import (
      REALTIME_ANALYSIS_MAX_SESSIONS,
      AudioAnalysisController,
-@@ -192,6 +194,48 @@ async def test_chunks_delivered_to_provider(
+@@ -210,6 +212,48 @@ async def test_chunks_delivered_to_provider(
      assert mock_provider.process_pcm_chunk.call_count == 3
  
  
@@ -659,25 +605,29 @@ index 3028a555c..f958c2b24 100644
  async def test_finalize_called_on_eof(
      controller: AudioAnalysisController,
 diff --git a/tests/controllers/streams/test_audio_buffer.py b/tests/controllers/streams/test_audio_buffer.py
-index 94a7563be..0edaea9e7 100644
+index 51cba1c23ad541777db214eb6fcb6fcc4ec90595..873a29720b2654c7a188892a08f77f8906879907 100644
 --- a/tests/controllers/streams/test_audio_buffer.py
 +++ b/tests/controllers/streams/test_audio_buffer.py
-@@ -24,9 +24,11 @@ from music_assistant.controllers.streams.audio_buffer import (
-     AudioBuffer,
+@@ -26,12 +26,14 @@ from music_assistant.controllers.streams.audio_buffer import (
      AudioBufferDiscarded,
      AudioBufferEOF,
+     BufferUser,
 +    _buffer_pcm_format,
+     _new_buffer,
+     _queue_playback_position,
  )
  from music_assistant.controllers.streams.constants import (
      BUFFER_SIZE_MAP,
+     DSD_BUFFER_MAX_BYTES,
 +    MAX_BUFFER_SIZE_BYTES,
+     PLAYED_AUDIO_RETENTION,
      RADIO_BUFFER_SIZE,
      REALTIME_COLD_START_BANK,
-     SEEK_WAIT_THRESHOLD,
-@@ -125,6 +127,42 @@ def test_init_defaults() -> None:
-     assert not buf.ready.is_set()
- 
- 
+@@ -2196,3 +2198,38 @@ async def test_get_buffer_probes_the_hls_substream_the_producer_plays(resolves:
+     finally:
+         await asyncio.gather(*scheduled_tasks)
+         await buffer.clear()
++
 +def test_high_resolution_multichannel_buffer_is_memory_capped() -> None:
 +    """High-rate eight-channel PCM cannot retain the full maximum duration preset."""
 +    pcm_format = AudioFormat(
@@ -708,31 +658,15 @@ index 94a7563be..0edaea9e7 100644
 +
 +    pcm_format = _buffer_pcm_format(streamdetails)
 +
-+    assert pcm_format.content_type == ContentType.PCM_S24LE
-+    assert pcm_format.sample_rate == 176400
-+    assert pcm_format.bit_depth == 24
++    assert pcm_format.content_type == ContentType.PCM_F32LE
++    assert pcm_format.sample_rate == 352800
++    assert pcm_format.bit_depth == 32
 +    assert pcm_format.channels == 6
-+
-+
- @pytest.mark.asyncio
- async def test_realtime_buffer_refuses_a_seek_past_what_it_produced() -> None:
-     """
 diff --git a/tests/controllers/streams/test_buffer_pcm_format.py b/tests/controllers/streams/test_buffer_pcm_format.py
-index 38d4af7dd..386285a56 100644
+index 793e5553f8af0b04cfe2a2efe7226a5f47f1b132..8b0d0fb17f233b71eaa4c6a714d0937285621a76 100644
 --- a/tests/controllers/streams/test_buffer_pcm_format.py
 +++ b/tests/controllers/streams/test_buffer_pcm_format.py
-@@ -95,8 +95,8 @@ def test_the_buffer_sizes_an_odd_source_depth_by_its_pcm_container() -> None:
-     assert pcm.pcm_sample_size == 352800 * 4 * 2
- 
- 
--def test_a_surround_source_is_folded_to_stereo() -> None:
--    """The buffer holds the stereo fold, so analysis measures what is played."""
-+def test_a_surround_source_is_preserved_in_the_buffer() -> None:
-+    """The shared buffer keeps surround channels for multichannel output."""
-     from music_assistant.controllers.streams.audio_buffer import (  # noqa: PLC0415
-         _buffer_pcm_format,
-     )
-@@ -109,7 +109,7 @@ def test_a_surround_source_is_folded_to_stereo() -> None:
+@@ -326,7 +326,7 @@ def test_a_surround_source_is_folded_to_stereo() -> None:
          channels=6,
      )
      advertised = AudioFormat(content_type=ContentType.FLAC, sample_rate=44100, bit_depth=24)
@@ -741,61 +675,11 @@ index 38d4af7dd..386285a56 100644
  
  
  def test_the_flow_depth_follows_the_arriving_audio() -> None:
-@@ -177,9 +177,10 @@ def test_the_audio_source_passthrough_follows_the_arriving_audio() -> None:
-         channels=2,
-     )
- 
-+    audio = SimpleNamespace(_get_output_channels=lambda _player, _player_id: "stereo")
-     pcm_format = StreamsAudio._select_audio_source_pcm_format(
--        cast("StreamsAudio", SimpleNamespace()),
--        player=cast("Player", SimpleNamespace()),
-+        cast("StreamsAudio", audio),
-+        player=cast("Player", SimpleNamespace(player_id="test-player")),
-         streamdetails=_streamdetails(advertised, arriving, MediaType.AUDIO_SOURCE),
-         supported_sample_rates=(44100, 48000),
-     )
 diff --git a/tests/controllers/streams/test_flow_format.py b/tests/controllers/streams/test_flow_format.py
-index 60b8f9de8..15b09703e 100644
+index b25eb351be8c64bedf8f28349f3168fbbbceb118..61ed027a87e0f8536b544795c158e391f09caa32 100644
 --- a/tests/controllers/streams/test_flow_format.py
 +++ b/tests/controllers/streams/test_flow_format.py
-@@ -131,6 +131,36 @@ async def test_select_flow_pcm_format_smart_anchors_on_start_track() -> None:
-     assert fmt.sample_rate == 44100
- 
- 
-+@pytest.mark.asyncio
-+async def test_select_flow_pcm_format_preserves_requested_multichannel_source() -> None:
-+    """A flow stream uses the first track's channels when multichannel is selected."""
-+    audio = _make_streams_audio()
-+    audio.mass.config.get_raw_player_config_value = MagicMock(return_value="multichannel")
-+    player = _make_player(
-+        supported=[(44100, 16), (48000, 24)],
-+        flow_mode=FLOW_MODE_SAMPLE_RATE_SMART,
-+    )
-+    streamdetails = _make_streamdetails(sample_rate=48000, bit_depth=24, channels=6)
-+
-+    fmt = await audio.select_flow_pcm_format(player, start_streamdetails=streamdetails)
-+
-+    assert fmt.channels == 6
-+
-+
-+@pytest.mark.asyncio
-+async def test_get_output_format_preserves_multichannel_but_limits_mp3_to_stereo() -> None:
-+    """Output metadata matches preserved PCM channels while MP3 remains stereo."""
-+    audio = _make_streams_audio()
-+    audio.mass.config.get_raw_player_config_value = MagicMock(return_value="multichannel")
-+    player = _make_player(supported=[(48000, 24)])
-+
-+    pcm = await audio.get_output_format("pcm", player, 48000, 24, content_channels=6)
-+    mp3 = await audio.get_output_format("mp3", player, 48000, 24, content_channels=6)
-+
-+    assert pcm.channels == 6
-+    assert mp3.channels == 2
-+
-+
- @pytest.mark.asyncio
- async def test_select_flow_pcm_format_smart_snaps_up_unsupported_rate() -> None:
-     """When the anchor rate isn't supported, smart snaps up to the next higher rate."""
-@@ -338,6 +368,38 @@ async def test_select_pcm_format_folds_surround_source_to_stereo() -> None:
+@@ -223,6 +223,41 @@ async def test_select_pcm_format_folds_surround_source_to_stereo() -> None:
      assert fmt.channels == 2
  
  
@@ -803,26 +687,29 @@ index 60b8f9de8..15b09703e 100644
 +async def test_select_pcm_format_preserves_surround_when_multichannel_requested() -> None:
 +    """Multichannel output preserves a surround source's channel count."""
 +    audio = _make_streams_audio()
-+    audio.mass.config.get_raw_player_config_value = MagicMock(return_value="multichannel")
++    audio.mass.config.get_protocol_value = MagicMock(return_value="multichannel")
 +    player = _make_player(
 +        supported=[(44100, 16), (48000, 24)],
-+        flow_mode=FLOW_MODE_SAMPLE_RATE_SMART,
 +    )
 +    streamdetails = _make_streamdetails(sample_rate=48000, bit_depth=24, channels=6)
 +
 +    fmt = await audio.select_pcm_format(player, streamdetails, crossfade_enabled=False)
 +
 +    assert fmt.channels == 6
++    output = await audio.get_output_format(
++        "flac", player, fmt.sample_rate, fmt.bit_depth,
++        content_channels=fmt.channels,
++    )
++    assert output.channels == 6
 +
 +
 +@pytest.mark.asyncio
 +async def test_select_pcm_format_keeps_multichannel_crossfade_stereo() -> None:
 +    """Crossfade remains on its existing stereo processing path."""
 +    audio = _make_streams_audio()
-+    audio.mass.config.get_raw_player_config_value = MagicMock(return_value="multichannel")
++    audio.mass.config.get_protocol_value = MagicMock(return_value="multichannel")
 +    player = _make_player(
 +        supported=[(44100, 16), (48000, 24)],
-+        flow_mode=FLOW_MODE_SAMPLE_RATE_SMART,
 +    )
 +    streamdetails = _make_streamdetails(sample_rate=48000, bit_depth=24, channels=6)
 +
@@ -834,54 +721,50 @@ index 60b8f9de8..15b09703e 100644
  @pytest.mark.asyncio
  async def test_select_pcm_format_keeps_mono_source_mono() -> None:
      """A mono source is not widened when no processing stage needs a stereo pivot."""
-@@ -550,6 +612,24 @@ def test_needs_restart_smart_no_break_on_lower_rate() -> None:
-     )
+@@ -410,6 +445,15 @@ def test_needs_restart_not_for_a_track_of_another_format() -> None:
+     assert audio._flow_stream_needs_restart(track) is False
  
  
-+def test_needs_restart_when_multichannel_flow_channel_count_changes() -> None:
-+    """A continuous multichannel flow restarts when the next track has another layout size."""
++def test_restart_when_a_multichannel_flow_changes_layout() -> None:
 +    audio = _make_streams_audio()
-+    audio.mass.config.get_raw_player_config_value = MagicMock(return_value="multichannel")
-+    track = _make_queue_track(rate=44100)
-+    track.streamdetails.audio_format = AudioFormat(sample_rate=44100, bit_depth=16, channels=6)
-+    pcm = AudioFormat(sample_rate=48000, bit_depth=32, channels=2)
-+
-+    assert audio._flow_stream_needs_restart(
-+        track,
-+        pcm,
-+        supported_sample_rates=[44100, 48000],
-+        flow_mode_sample_rate_conf=FLOW_MODE_SAMPLE_RATE_SMART,
-+        is_first_track=False,
-+        preserve_channels=True,
-+    )
++    track = _make_queue_track(rate=48000)
++    track.streamdetails = _make_streamdetails(sample_rate=48000, bit_depth=24, channels=6)
++    assert audio._flow_stream_needs_restart(track, 2)
++    assert not audio._flow_stream_needs_restart(track, 6)
++    assert not audio._flow_stream_needs_restart(track)
 +
 +
- def test_needs_restart_bit_perfect_breaks_on_any_rate_change() -> None:
-     """Bit-perfect mode breaks on any rate change (including downsampling)."""
-     audio = _make_streams_audio()
-@@ -739,4 +819,5 @@ def _make_queue_track(*, rate: int, media_type: MediaType = MediaType.TRACK) ->
+ @pytest.mark.parametrize(
+     ("later_rate", "later_bit_depth"),
+     [(96000, 24), (48000, 16), (44100, 24), (192000, 24), (22050, 16)],
+@@ -499,6 +543,7 @@ def _make_queue_track(*, rate: int, media_type: MediaType = MediaType.TRACK) ->
      track.media_type = media_type
      track.streamdetails = MagicMock()
      track.streamdetails.audio_format = AudioFormat(sample_rate=rate, bit_depth=16, channels=2)
 +    track.streamdetails.decoded_audio_format = None
      return track
+ 
+ 
 diff --git a/tests/helpers/test_audio.py b/tests/helpers/test_audio.py
-index 24ee751c9..b9e530183 100644
+index 7723f6edb53f41636c66b413cb3e7e6d9119b56e..9f7f2f91bc67eebe295246f2e4419f2d5736be3f 100644
 --- a/tests/helpers/test_audio.py
 +++ b/tests/helpers/test_audio.py
-@@ -14,13 +14,49 @@ from music_assistant_models.media_items import AudioFormat
- from music_assistant.helpers.audio import (
-     build_concat_filelist,
-     calculate_content_length,
+@@ -22,6 +22,8 @@ from music_assistant.helpers.audio import (
+     create_streaming_wave_header,
+     get_measured_duration,
+     get_mime_type,
 +    is_dsd_audio_format,
-     parse_loudnorm,
 +    preferred_pcm_sample_rate,
      realtime_pcm_pacer,
      resolve_output_player_ids,
- )
- from music_assistant.helpers.ffmpeg import DEFAULT_MP3_BIT_RATE
- 
- 
+     store_measured_duration,
+@@ -563,3 +565,38 @@ async def test_a_measured_duration_is_written_only_when_it_changes(mass: MusicAs
+         await store_measured_duration(mass, uri, 215.52)
+         assert cache_set.await_count == 2
+     assert await get_measured_duration(mass, uri) == 215.52
++
++    is_dsd_audio_format,
++    preferred_pcm_sample_rate,
 +@pytest.mark.parametrize(
 +    ("audio_format", "expected_sample_rate"),
 +    [
@@ -914,16 +797,11 @@ index 24ee751c9..b9e530183 100644
 +    assert is_dsd_audio_format(AudioFormat(content_type=ContentType.DSF))
 +    assert is_dsd_audio_format(AudioFormat(codec_type=ContentType.DSD_LSBF_PLANAR))
 +    assert not is_dsd_audio_format(AudioFormat(content_type=ContentType.FLAC))
-+
-+
- def test_resolve_output_player_ids_resolves_parents_and_duplicates() -> None:
-     """Output destinations use visible protocol parents without duplicates."""
-     mass = MagicMock()
 diff --git a/tests/helpers/test_dsp.py b/tests/helpers/test_dsp.py
-index 1596a94ab..783c55eb0 100644
+index 3133cf3338fffe0f7060ee676f5d1f755b064768..ae7832b45e4736cade1dc689e18fb87c5f7cf5e1 100644
 --- a/tests/helpers/test_dsp.py
 +++ b/tests/helpers/test_dsp.py
-@@ -197,6 +197,19 @@ def test_parametric_eq_per_channel_preamp() -> None:
+@@ -240,6 +240,19 @@ def test_parametric_eq_per_channel_preamp() -> None:
      ]
  
  
@@ -944,10 +822,10 @@ index 1596a94ab..783c55eb0 100644
      """Test that an enabled peak band maps to a biquad filter with cookbook coefficients."""
      band = ParametricEQBand(
 diff --git a/tests/helpers/test_ffmpeg.py b/tests/helpers/test_ffmpeg.py
-index ca28d85f1..9384a5182 100644
+index 31051e7c0150c98c16b70b070ec2527be988eb7f..eb06d6b0e6d0426ff3a9eefe8886dc129c796b5d 100644
 --- a/tests/helpers/test_ffmpeg.py
 +++ b/tests/helpers/test_ffmpeg.py
-@@ -150,10 +150,10 @@ def _split_at_input(args: list[str]) -> tuple[list[str], list[str]]:
+@@ -198,10 +198,10 @@ def _split_at_input(args: list[str]) -> tuple[list[str], list[str]]:
  
  @pytest.mark.parametrize(
      ("channels", "expected_layout"),
@@ -961,7 +839,7 @@ index ca28d85f1..9384a5182 100644
      fmt = AudioFormat(
          content_type=ContentType.PCM_S24LE,
          sample_rate=48000,
-@@ -168,19 +168,19 @@ def test_get_ffmpeg_args_names_layout_up_to_stereo(channels: int, expected_layou
+@@ -216,19 +216,19 @@ def test_get_ffmpeg_args_names_layout_up_to_stereo(channels: int, expected_layou
          assert part[part.index("-channel_layout") + 1] == expected_layout
  
  
@@ -985,18 +863,3 @@ index ca28d85f1..9384a5182 100644
          assert "-channel_layout" not in part
  
  
-diff --git a/tests/providers/filesystem/test_sync_config.py b/tests/providers/filesystem/test_sync_config.py
-index 3d17d4fd7..616a5489b 100644
---- a/tests/providers/filesystem/test_sync_config.py
-+++ b/tests/providers/filesystem/test_sync_config.py
-@@ -113,6 +113,10 @@ class TestSyncLibraryEarlyReturn:
- class TestProcessItemRespectsConfig:
-     """Test that _process_item_async skips items when sync is disabled."""
- 
-+    def test_dts_is_a_supported_track_extension(self) -> None:
-+        """Standalone DTS bitstreams in local libraries are discovered for decoding."""
-+        assert "dts" in TRACK_EXTENSIONS
-+
-     @pytest.mark.asyncio
-     async def test_tracks_skipped_when_sync_disabled(self) -> None:
-         """Track files are not imported when track sync is disabled."""

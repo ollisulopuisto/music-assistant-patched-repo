@@ -67,8 +67,6 @@ env:
   SERVER_REPO: music-assistant/server
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/ma-server-patched
   ADDON_CONFIG: music-assistant-upnext-test/config.yaml
-  # must match the base image the built ref's Dockerfile expects (see its release.yml)
-  BASE_IMAGE_VERSION: "1.6.3"
 
 jobs:
   resolve:
@@ -314,7 +312,7 @@ jobs:
             tests/controllers/streams/test_flow_format.py \
             tests/helpers/test_audio.py \
             tests/helpers/test_dsp.py \
-            tests/providers/filesystem/test_sync_config.py
+            tests/providers/filesystem_local/test_sync_config.py
           # Run the FFmpeg cases that cover our changed layout/downmix logic. The
           # rest of this upstream module includes an afir=irnorm integration test,
           # an option absent from the runner's FFmpeg build.
@@ -413,8 +411,8 @@ jobs:
           provenance: false
           sbom: false
           tags: ${{ env.IMAGE_NAME }}:${{ needs.resolve.outputs.version }}-${{ matrix.arch }}
+          # Use the upstream Dockerfile's base-image pin for the checked-out release.
           build-args: |
-            BASE_IMAGE_VERSION=${{ env.BASE_IMAGE_VERSION }}
             MASS_VERSION=${{ needs.resolve.outputs.wheel_version }}
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}

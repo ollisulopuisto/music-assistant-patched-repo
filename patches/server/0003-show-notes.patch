@@ -12,16 +12,12 @@ It knows them by the time the episodes are resolved, though, so look them up
 there - once per distinct podcast, alongside the name lookup that already
 works this way. The fetch behind it is cached for a day and a library sync
 fills that cache, so a folder of already-synced podcasts costs nothing.
----
- .../providers/pocketcasts/__init__.py         | 12 +++++-
- .../providers/pocketcasts/test_pocketcasts.py | 39 +++++++++++++++++++
- 2 files changed, 49 insertions(+), 2 deletions(-)
 
 diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
-index 62f9713..3d0b59e 100644
+index 9ab1a67cc1e9fc6d533d08e333519441bd9ca38e..3c2eea9ee5388856b17d169b562fd9a4cfd4034d 100644
 --- a/music_assistant/providers/pocketcasts/__init__.py
 +++ b/music_assistant/providers/pocketcasts/__init__.py
-@@ -735,15 +735,23 @@ class PocketCastsProvider(MusicProvider):
+@@ -822,15 +822,23 @@ class PocketCastsProvider(MusicProvider):
          # every remaining name costs a full-podcast fetch, so look them up once per podcast and
          # all at once: serialising them would stall the browse for as long as the folder is deep
          missing = list({uuid for _, uuid, name in resolved if not name})
@@ -48,13 +44,13 @@ index 62f9713..3d0b59e 100644
              ):
                  # these endpoints carry the playback status inline, so no extra lookup is needed
 diff --git a/tests/providers/pocketcasts/test_pocketcasts.py b/tests/providers/pocketcasts/test_pocketcasts.py
-index 1a3eef1..6c80eab 100644
+index 995b96db0763a2928f50eb16f0acb620b5f30a95..3087260969fa11c61941f71db785bfdb87e56691 100644
 --- a/tests/providers/pocketcasts/test_pocketcasts.py
 +++ b/tests/providers/pocketcasts/test_pocketcasts.py
-@@ -565,3 +565,42 @@ async def test_pressing_play_reads_the_live_resume_position(
-     )
- 
-     assert (fully_played, position_ms) == (False, 120000)
+@@ -864,3 +864,42 @@ async def test_stopping_early_leaves_the_episode_queued(
+     client.remove_from_up_next.assert_not_awaited()
+     client.mark_episode_played.assert_not_awaited()
+     client.update_episode_progress.assert_awaited_once_with("podcast-1", "episode-1", 200)
 +
 +
 +async def test_special_folder_episodes_carry_their_show_notes(
@@ -94,6 +90,3 @@ index 1a3eef1..6c80eab 100644
 +    await provider.browse("pocketcasts://history")
 +
 +    assert client.get_show_notes.await_count == 1
--- 
-2.43.0
-

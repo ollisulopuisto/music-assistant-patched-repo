@@ -1,134 +1,98 @@
 Subject: [PATCH] Preserve direct DSD stereo downmix gain
 
 diff --git a/music_assistant/controllers/streams/audio_analysis.py b/music_assistant/controllers/streams/audio_analysis.py
-index 4a750ea15..092a2f452 100644
+index 182a20345f870136baec3696b14973beeb41a8a7..9a3404e1f7f02e8e7ebca1a13001cd15520e96a0 100644
 --- a/music_assistant/controllers/streams/audio_analysis.py
 +++ b/music_assistant/controllers/streams/audio_analysis.py
-@@ -1549,6 +1549,7 @@ class AudioAnalysisController:
-                     audio_input=_iter_input_chunks(),
-                     input_format=input_format,
-                     output_format=analysis_format,
+@@ -2366,6 +2366,7 @@ class AudioAnalysisController(AudioAnalysisDatabaseMixin):
+                 pending = bytearray()
+                 async for chunk in get_ffmpeg_stream(
+                     audio_input=source(), input_format=input_format, output_format=output_format,
 +                    preserve_dsd_downmix_gain=audio_buffer.preserve_dsd_downmix_gain,
                  ):
                      pending.extend(chunk)
-                     while len(pending) >= pcm_bytes_per_second:
+                     while len(pending) >= size:
 diff --git a/music_assistant/controllers/streams/audio_buffer.py b/music_assistant/controllers/streams/audio_buffer.py
-index ce2fc2d0b..eb7a35134 100644
+index f92ea62c860bbdb79cbe578d6b365446ca73dcf6..30003a0d1c50683047981b7d466d078dac118b4b 100644
 --- a/music_assistant/controllers/streams/audio_buffer.py
 +++ b/music_assistant/controllers/streams/audio_buffer.py
-@@ -92,6 +92,7 @@ class AudioBuffer:
-         mode: BufferMode = BufferMode.SEEKABLE,
+@@ -169,6 +169,7 @@ class AudioBuffer:
          ready_threshold: int = 1,
          is_realtime: bool = False,
+         is_live_stream: bool = False,
 +        preserve_dsd_downmix_gain: bool = False,
      ) -> None:
          """
          Initialize AudioBuffer.
-@@ -101,9 +102,12 @@ class AudioBuffer:
-         :param mode: Buffer mode (SEEKABLE for tracks, ROLLING for radio).
-         :param ready_threshold: Seconds of audio to buffer before signaling ready.
-         :param is_realtime: Whether the source hands its audio over at playback pace.
-+        :param preserve_dsd_downmix_gain: Preserve the direct DSD-to-stereo gain when
-+            this DSD source is buffered as multichannel float PCM.
-         """
+@@ -184,6 +185,7 @@ class AudioBuffer:
          self.pcm_format = pcm_format
          self.is_realtime = is_realtime
+         self.is_live_stream = is_live_stream
 +        self.preserve_dsd_downmix_gain = preserve_dsd_downmix_gain
-         configured_max_size = (
-             RADIO_BUFFER_SIZE if mode == BufferMode.ROLLING else BUFFER_SIZE_MAP[buffer_size]
-         )
-@@ -321,6 +325,7 @@ class AudioBuffer:
-             input_format=self.pcm_format,
-             output_format=output_format,
-             filter_params=filter_params,
-+            preserve_dsd_downmix_gain=self.preserve_dsd_downmix_gain,
-         ):
-             yield chunk
- 
-@@ -889,6 +894,10 @@ def _new_buffer(
-         mode,
+         self.max_size_seconds = _max_buffer_seconds(pcm_format, mode, buffer_size)
+         self.mode = mode
+         self._ready_at_chunk = ready_threshold  # updated by get_buffer to account for seek
+@@ -474,6 +476,7 @@ class AudioBuffer:
+                 input_format=input_format,
+                 output_format=output_format,
+                 filter_params=filter_params,
++                preserve_dsd_downmix_gain=self.preserve_dsd_downmix_gain,
+             )
+         # closed together with this stream, so its reader leaves the buffer right away
+         async with aclosing(stream):
+@@ -1132,6 +1135,7 @@ def _new_buffer(
          ready_threshold=ready_threshold,
          is_realtime=streamdetails.is_realtime,
-+        preserve_dsd_downmix_gain=(
-+            is_dsd_audio_format(arriving_audio_format(streamdetails))
-+            and arriving_audio_format(streamdetails).channels > 2
-+        ),
+         is_live_stream=streamdetails.media_type == MediaType.RADIO and not streamdetails.duration,
++        preserve_dsd_downmix_gain=is_dsd_stream(streamdetails) and pcm_format.channels > 2,
      )
+     audio_buffer.max_size_seconds = max_size
      # align chunk numbering with the actual stream start position so that
-     # get_raw_stream(seek_position_ms) requests the correct chunk number
-@@ -928,14 +937,24 @@ def _buffer_pcm_format(streamdetails: StreamDetails) -> AudioFormat:
-     """
-     arriving = arriving_audio_format(streamdetails)
-     sample_rate = preferred_pcm_sample_rate(arriving)
-+    is_dsd = is_dsd_audio_format(arriving)
-     bit_depth = pcm_container_bit_depth(arriving.bit_depth)
--    if is_dsd_audio_format(arriving):
-+    content_type = ContentType.from_bit_depth(bit_depth)
-+    if is_dsd:
-         # DSD is stored in packed one-bit bytes; the decoded buffer is 24-bit PCM.
-         # FFmpeg exposes DSD64 at 352.8 kHz (one sample per byte); the selected
-         # PCM target is 176.4 kHz to keep the buffer size practical.
--        bit_depth = 24
-+        if arriving.channels > 2:
-+            # Keep the decoder's float output for surround DSD. An integer buffer
-+            # makes FFmpeg normalize the later stereo rematrix for clipping safety,
-+            # unlike the original direct DSD-to-stereo path.
-+            content_type = ContentType.PCM_F32LE
-+            bit_depth = 32
-+        else:
-+            content_type = ContentType.PCM_S24LE
-+            bit_depth = 24
-     return AudioFormat(
--        content_type=ContentType.from_bit_depth(bit_depth),
-+        content_type=content_type,
-         sample_rate=sample_rate,
-         bit_depth=bit_depth,
-         channels=min(arriving.channels, 8),
 diff --git a/music_assistant/helpers/ffmpeg.py b/music_assistant/helpers/ffmpeg.py
-index 5e9327810..e6612fd0a 100644
+index b090f9f8a7d0402e6311625b789436cf0618de1f..cc05dc05408b3d8b876623985950c2fd59eb1dda 100644
 --- a/music_assistant/helpers/ffmpeg.py
 +++ b/music_assistant/helpers/ffmpeg.py
-@@ -106,6 +106,7 @@ class FFMpeg(AsyncProcess):
-         audio_output: str | int = "-",
-         collect_log_history: bool = False,
-         loglevel: str = "info",
+@@ -128,6 +128,7 @@ class FFMpeg(AsyncProcess):
+         verify_ssl: bool = True,
+         log_line_handler: Callable[[str], bool] | None = None,
+         buffer_stdin: bool = True,
 +        preserve_dsd_downmix_gain: bool = False,
      ) -> None:
          """Initialize AsyncProcess."""
          ffmpeg_args = get_ffmpeg_args(
-@@ -117,6 +118,7 @@ class FFMpeg(AsyncProcess):
-             extra_input_args=extra_input_args or [],
+@@ -140,6 +141,7 @@ class FFMpeg(AsyncProcess):
              extra_output_args=extra_output_args or [],
              loglevel=loglevel,
+             verify_ssl=verify_ssl,
 +            preserve_dsd_downmix_gain=preserve_dsd_downmix_gain,
          )
          self.audio_input = audio_input
          self.input_format = input_format
-@@ -403,6 +405,7 @@ async def get_ffmpeg_stream(
-     chunk_size: int | None = None,
-     extra_input_args: list[str] | None = None,
+@@ -538,6 +540,7 @@ async def get_ffmpeg_stream(
      extra_output_args: list[str] | None = None,
+     pass_fds: tuple[int, ...] = (),
+     verify_ssl: bool = True,
 +    preserve_dsd_downmix_gain: bool = False,
  ) -> AsyncGenerator[bytes]:
      """
      Get the ffmpeg audio stream as async generator.
-@@ -418,6 +421,7 @@ async def get_ffmpeg_stream(
-         extra_input_args=extra_input_args,
-         extra_output_args=extra_output_args,
+@@ -579,6 +582,7 @@ async def get_ffmpeg_stream(
          collect_log_history=True,
+         pass_fds=pass_fds,
+         verify_ssl=verify_ssl,
 +        preserve_dsd_downmix_gain=preserve_dsd_downmix_gain,
      ) as ffmpeg_proc:
          # read final chunks from stdout
          iterator = ffmpeg_proc.iter_chunked(chunk_size) if chunk_size else ffmpeg_proc.iter_any()
-@@ -524,6 +528,7 @@ def get_ffmpeg_args(
-     extra_input_args: list[str] | None = None,
+@@ -691,6 +695,7 @@ def get_ffmpeg_args(  # noqa: PLR0915
      extra_output_args: list[str] | None = None,
      loglevel: str = "error",
+     verify_ssl: bool = True,
 +    preserve_dsd_downmix_gain: bool = False,
  ) -> list[str]:
      """Collect all args to send to the ffmpeg process."""
      filter_params = list(filter_params)
-@@ -661,7 +666,9 @@ def get_ffmpeg_args(
+@@ -851,7 +856,9 @@ def get_ffmpeg_args(  # noqa: PLR0915
  
      # runs ahead of the caller's own filters, so channel-aware ones such as the
      # per-channel preamp see the conformed layout instead of the source layout
@@ -138,8 +102,8 @@ index 5e9327810..e6612fd0a 100644
 +    ):
          filter_params = [channel_filter, *filter_params]
  
-     if resample_filter := get_ffmpeg_resample_filter(
-@@ -790,16 +797,25 @@ def _get_channel_layout_name(channels: int) -> str | None:
+     if resample_filter := get_ffmpeg_resample_filter(input_format, output_format):
+@@ -989,16 +996,25 @@ def _get_channel_layout_name(channels: int) -> str | None:
      return None
  
  
@@ -169,7 +133,7 @@ index 5e9327810..e6612fd0a 100644
          # a single channel output needs this fold too, otherwise a mono/left/right pan
          # would only see the front channels and silently drop the center and surround.
          # aformat leaves the rematrix to ffmpeg, which picks the correct coefficients
-@@ -807,7 +823,7 @@ def _get_channel_conform_filter(input_channels: int, output_channels: int) -> st
+@@ -1006,7 +1022,7 @@ def _get_channel_conform_filter(input_channels: int, output_channels: int) -> st
          # scales them to stay clip-safe). A fixed pan expression, naming channels that
          # a given layout may not even have, can do neither.
          return "aformat=channel_layouts=stereo"
@@ -179,10 +143,10 @@ index 5e9327810..e6612fd0a 100644
          # spreads the source at 1/sqrt(2) per channel and so costs 3 dB
          return "pan=stereo|c0=c0|c1=c0"
 diff --git a/tests/controllers/streams/test_audio_analysis_controller.py b/tests/controllers/streams/test_audio_analysis_controller.py
-index f958c2b24..fe2e3ae2e 100644
+index eac16783c87788311d56496c6c131035a2ddbe7e..32f75880eb88bb6095922dbde9689136a51e5a34 100644
 --- a/tests/controllers/streams/test_audio_analysis_controller.py
 +++ b/tests/controllers/streams/test_audio_analysis_controller.py
-@@ -215,6 +215,7 @@ async def test_multichannel_buffer_is_downmixed_for_analysis_only(
+@@ -233,6 +233,7 @@ async def test_multichannel_buffer_is_downmixed_for_analysis_only(
          audio_input: AsyncGenerator[bytes],
          input_format: AudioFormat,
          output_format: AudioFormat,
@@ -191,10 +155,10 @@ index f958c2b24..fe2e3ae2e 100644
          assert input_format.channels == 6
          assert output_format.channels == 2
 diff --git a/tests/controllers/streams/test_audio_buffer.py b/tests/controllers/streams/test_audio_buffer.py
-index 0edaea9e7..6b5359225 100644
+index 873a29720b2654c7a188892a08f77f8906879907..4215cbebd203c642d7cbc8adf41927656aff9002 100644
 --- a/tests/controllers/streams/test_audio_buffer.py
 +++ b/tests/controllers/streams/test_audio_buffer.py
-@@ -143,8 +143,14 @@ def test_high_resolution_multichannel_buffer_is_memory_capped() -> None:
+@@ -2215,8 +2215,14 @@ def test_high_resolution_multichannel_buffer_is_memory_capped() -> None:
      assert buf.max_size_seconds * pcm_format.pcm_sample_size <= MAX_BUFFER_SIZE_BYTES
  
  
@@ -202,40 +166,20 @@ index 0edaea9e7..6b5359225 100644
 -    """Packed DSD is buffered using its decoded PCM rate, depth and channel count."""
 +@pytest.mark.parametrize(
 +    ("channels", "expected_content_type", "expected_bit_depth"),
-+    [(6, ContentType.PCM_F32LE, 32), (2, ContentType.PCM_S24LE, 24)],
++    [(6, ContentType.PCM_F32LE, 32), (2, ContentType.PCM_F32LE, 32)],
 +)
 +def test_dsd_buffer_format_uses_decoded_pcm_size_and_rate(
 +    channels: int, expected_content_type: ContentType, expected_bit_depth: int
 +) -> None:
-+    """Surround DSD keeps float headroom; stereo DSD uses compact 24-bit PCM."""
++    """Surround and stereo DSD both keep upstream float precision."""
      streamdetails = MagicMock()
      streamdetails.decoded_audio_format = None
      streamdetails.audio_format = AudioFormat(
-@@ -152,15 +158,15 @@ def test_dsd_buffer_format_uses_decoded_pcm_size_and_rate() -> None:
-         codec_type=ContentType.DSD_LSBF_PLANAR,
-         sample_rate=352800,
-         bit_depth=1,
--        channels=6,
-+        channels=channels,
-     )
- 
-     pcm_format = _buffer_pcm_format(streamdetails)
- 
--    assert pcm_format.content_type == ContentType.PCM_S24LE
-+    assert pcm_format.content_type == expected_content_type
-     assert pcm_format.sample_rate == 176400
--    assert pcm_format.bit_depth == 24
--    assert pcm_format.channels == 6
-+    assert pcm_format.bit_depth == expected_bit_depth
-+    assert pcm_format.channels == channels
- 
- 
- @pytest.mark.asyncio
 diff --git a/tests/helpers/test_ffmpeg.py b/tests/helpers/test_ffmpeg.py
-index 9384a5182..c164a9b82 100644
+index eb06d6b0e6d0426ff3a9eefe8886dc129c796b5d..61d8d90ab9787d18f7c47e7be8a0bcfc9925b9f7 100644
 --- a/tests/helpers/test_ffmpeg.py
 +++ b/tests/helpers/test_ffmpeg.py
-@@ -58,12 +58,35 @@ def test_get_ffmpeg_args_does_not_mutate_filters() -> None:
+@@ -67,12 +67,35 @@ def test_get_ffmpeg_args_does_not_mutate_filters() -> None:
      assert filter_params == ["volume=-1dB"]
  
  
@@ -274,7 +218,7 @@ index 9384a5182..c164a9b82 100644
          channels=6,
      )
      output_format = AudioFormat(
-@@ -73,12 +96,15 @@ def test_get_ffmpeg_args_downmixes_multichannel_for_single_channel_output() -> N
+@@ -82,12 +105,15 @@ def test_get_ffmpeg_args_downmixes_multichannel_for_single_channel_output() -> N
          channels=1,
      )
  

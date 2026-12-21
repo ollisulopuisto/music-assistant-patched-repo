@@ -7,25 +7,21 @@ A Spotify track that stopped delivering audio ended with the generic 'Source sta
 and nothing recorded what the capture was doing. Log the state once the capture has been
 quiet for 5 s, and log when the silence ends. Adds a test that Soloist's own 30 s stall guard
 fires inside the stream watchdog's 20 s window; it is expected to fail until that is decided.
----
- .../providers/spotify/backends/soloist.py     | 26 +++++++++++++++++++
- .../providers/spotify/test_soloist_backend.py | 23 ++++++++++++++++
- 2 files changed, 49 insertions(+)
 
 diff --git a/music_assistant/providers/spotify/backends/soloist.py b/music_assistant/providers/spotify/backends/soloist.py
-index a7e846b..019bb12 100644
+index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf062da5815 100644
 --- a/music_assistant/providers/spotify/backends/soloist.py
 +++ b/music_assistant/providers/spotify/backends/soloist.py
-@@ -112,6 +112,8 @@ _READ_CHUNK_SIZE: Final[int] = 32768
+@@ -130,6 +130,8 @@ _READ_CHUNK_SIZE: Final[int] = 32768
  _READ_SLICE_S: Final[float] = 1.0
- # a suspended sink delivers nothing while soloist rebuffers; give recovery some room
+ # soloist delivers nothing while it rebuffers; give recovery some room
  _STALL_TIMEOUT_S: Final[float] = 30.0
 +# how long the capture may go without PCM before the state is logged for diagnosis
 +_SILENCE_LOG_S: Final[float] = 5.0
  # waiting for the daemon's WS endpoint, events and the requested item to appear
  _STARTUP_TIMEOUT_S: Final[float] = 30.0
- # How long a jump on a live session is given to land. Generous against the
-@@ -1018,6 +1020,25 @@ class _SingleTrackRun:
+ # how often to check whether the events task has the WebSocket up yet
+@@ -1365,6 +1367,25 @@ class _SingleTrackRun:
          await proc.wait()
          self._engine_exited = True
  
@@ -49,56 +45,57 @@ index a7e846b..019bb12 100644
 +        return 0.0
 +
      async def _read_capture(self) -> None:
-         """
-         Read the capture FIFO for the run's whole life and cushion it for the consumer.
-@@ -1037,6 +1058,7 @@ class _SingleTrackRun:
+         """Read the capture FIFO for the run's whole life and cushion it for the consumer."""
+         # The pace is the run's clock: the pipe sink applies no rate limit of its own, so how
+@@ -1377,6 +1398,7 @@ class _SingleTrackRun:
+         loop = asyncio.get_running_loop()
          pace_anchor: float | None = None
          paced_bytes = 0
-         stalled_for = 0.0
 +        silent_for = 0.0
          while not self._stopped:
-             if self._item_over:
-                 # the engine moved on: everything after this point is the next
-@@ -1046,6 +1068,9 @@ class _SingleTrackRun:
+             # once the engine is done the FIFO only drains, so a short wait tells
+             # an emptied pipe as well as the full slice would
+@@ -1385,6 +1407,10 @@ class _SingleTrackRun:
              try:
-                 chunk = await asyncio.wait_for(reader.read(_READ_CHUNK_SIZE), _READ_SLICE_S)
+                 raw = await asyncio.wait_for(reader.read(_READ_CHUNK_SIZE), read_slice)
              except TimeoutError:
-+                silent_for += _READ_SLICE_S
-+                if silent_for == _SILENCE_LOG_S:
-+                    self._log_silence(silent_for)
-                 if self._engine_exited:
-                     # the engine exited and its tail has drained: the item is over
-                     self._finish_delivery()
-@@ -1064,6 +1089,7 @@ class _SingleTrackRun:
-                 pace_anchor = None
-                 continue
-             stalled_for = 0.0
-+            silent_for = self._resume_after_silence(silent_for)
-             if not chunk:
++                elapsed = silent_for + read_slice
++                if silent_for < _SILENCE_LOG_S <= elapsed:
++                    self._log_silence(elapsed)
++                silent_for = elapsed
+                 if self._engine_done():
+                     # the engine is done and its last audio has been read
+                     await self._finish_delivery()
+@@ -1407,6 +1433,7 @@ class _SingleTrackRun:
                  # writer end closed: the capture sink is gone (pulse restart)
                  self._fail("Spotify playback was interrupted")
+                 return
++            silent_for = self._resume_after_silence(silent_for)
+             now = self._last_read_at = loop.time()
+             offset, self._raw_total = self._raw_total, self._raw_total + len(raw)
+             silent = not raw.strip(b"\x00")
 diff --git a/tests/providers/spotify/test_soloist_backend.py b/tests/providers/spotify/test_soloist_backend.py
-index ecca808..4b95587 100644
+index 893d8e0ac4e31afc8b35713be8132e84bda52adf..97e6bbfb7bee25d9c1ea43740b8fd2012f90a0d2 100644
 --- a/tests/providers/spotify/test_soloist_backend.py
 +++ b/tests/providers/spotify/test_soloist_backend.py
-@@ -23,6 +23,7 @@ from music_assistant_models.errors import AudioError, LoginFailed
- from music_assistant_models.media_items import AudioFormat
- from music_assistant_models.streamdetails import StreamDetails
+@@ -28,6 +28,7 @@ from music_assistant_models.streamdetails import StreamDetails
  
+ from music_assistant.helpers import process as process_module
+ from music_assistant.helpers.process import AsyncProcess
 +from music_assistant.constants import STREAM_STALL_TIMEOUT
  from music_assistant.models.music_provider import ProviderStreamLimitError
  from music_assistant.providers.spotify.backends import StreamSupersededError
  from music_assistant.providers.spotify.backends import soloist as soloist_backend
-@@ -30,6 +31,7 @@ from music_assistant.providers.spotify.backends.soloist import (
-     _BYTES_PER_SECOND,
-     _FRAME_BYTES,
-     _MAX_LEAD_TRIM_S,
+@@ -38,6 +39,7 @@ from music_assistant.providers.spotify.backends.soloist import (
+     _PACE_BURST_S,
+     _PACE_RATE,
+     _READ_CHUNK_SIZE,
 +    _STALL_TIMEOUT_S,
-     _TAIL_PAD_GRACE_S,
-     _TAIL_PAD_ZONE_S,
      SoloistBackend,
-@@ -395,6 +397,27 @@ def test_scrub_leaves_a_short_items_silence_alone(tmp_path: Path) -> None:
-     assert run._scrub(chunk) == chunk
+     _Delivery,
+     _SingleTrackRun,
+@@ -550,6 +552,27 @@ def _confirm_seeks(run: _SingleTrackRun) -> None:
+     _client(run).seek.side_effect = lambda position_ms, **_: run._observe_position(position_ms)
  
  
 +def test_the_capture_stall_gives_up_before_the_stream_watchdog() -> None:
@@ -125,6 +122,3 @@ index ecca808..4b95587 100644
  async def test_a_full_cushion_pauses_the_engine(tmp_path: Path) -> None:
      """When the consumer stops taking audio, the sink is suspended, not overflowed."""
      run = _make_run(tmp_path)
--- 
-2.43.0
-

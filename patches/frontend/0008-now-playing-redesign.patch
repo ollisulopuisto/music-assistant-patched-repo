@@ -12,17 +12,10 @@ sharp, and the lyrics viewer, which is sized for a full screen, is scaled to the
 
 Titles use Syne and the rest Outfit, both embedded as Latin subsets (SIL OFL 1.1) so a
 TV needs no download. The size helper comes with tests first.
----
- src/assets/now_playing_fonts.css          |  23 ++
- src/helpers/now_playing_details.ts        |  14 ++
- src/views/DashboardNowPlayingView.vue     | 284 ++++++++++++++++------
- tests/helpers/now_playing_details.test.ts |  31 +++
- 4 files changed, 275 insertions(+), 77 deletions(-)
- create mode 100644 src/assets/now_playing_fonts.css
 
 diff --git a/src/assets/now_playing_fonts.css b/src/assets/now_playing_fonts.css
 new file mode 100644
-index 0000000..ae62298
+index 0000000000000000000000000000000000000000..ae62298974dc6e8b73c6653c17530fd6afcea166
 --- /dev/null
 +++ b/src/assets/now_playing_fonts.css
 @@ -0,0 +1,23 @@
@@ -50,7 +43,7 @@ index 0000000..ae62298
 +  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 +}
 diff --git a/src/helpers/now_playing_details.ts b/src/helpers/now_playing_details.ts
-index b77aaf0..6b77bb5 100644
+index b77aaf0a6402bb7cd277c14809a9559c572f5274..6b77bb549db6c38d4433924401b09d0a1f20e0bf 100644
 --- a/src/helpers/now_playing_details.ts
 +++ b/src/helpers/now_playing_details.ts
 @@ -56,3 +56,17 @@ export function nowPlayingArtwork(
@@ -72,10 +65,10 @@ index b77aaf0..6b77bb5 100644
 +  return url.replace(/([?&])size=\d+/, "$1size=1024");
 +}
 diff --git a/src/views/DashboardNowPlayingView.vue b/src/views/DashboardNowPlayingView.vue
-index ee44fe9..d2abe42 100644
+index 74bfc1d61c63fab36041949d75fba54ba0d41817..0542360838aed744e6f4b920562420f80d2ac86c 100644
 --- a/src/views/DashboardNowPlayingView.vue
 +++ b/src/views/DashboardNowPlayingView.vue
-@@ -22,53 +22,66 @@
+@@ -39,55 +39,67 @@
          <div v-else class="now-playing-artwork-fallback">
            <PlayerIcon :icon="store.activePlayer.icon" :size="160" />
          </div>
@@ -92,12 +85,13 @@ index ee44fe9..d2abe42 100644
 -          v-if="store.activePlayer.powered === false"
 -          class="now-playing-title"
 -        >
--          {{ store.activePlayer.name }}
+-          {{ getPlayerDisplayName(store.activePlayer) }}
 -        </div>
 -        <template v-else>
 -          <MarqueeText :sync="marqueeSync" class="now-playing-title">
 -            {{
--              store.activePlayer.current_media?.title || store.activePlayer.name
+-              store.activePlayer.current_media?.title ||
+-              getPlayerDisplayName(store.activePlayer)
 -            }}
 -          </MarqueeText>
 -          <!-- placeholder when no artist, so the artwork position stays fixed -->
@@ -112,7 +106,7 @@ index ee44fe9..d2abe42 100644
 +            v-if="store.activePlayer.powered === false"
 +            class="now-playing-title"
 +          >
-+            {{ store.activePlayer.name }}
++            {{ getPlayerDisplayName(store.activePlayer) }}
            </div>
 -        </template>
 -      </div>
@@ -120,7 +114,7 @@ index ee44fe9..d2abe42 100644
 +            <MarqueeText :sync="marqueeSync" class="now-playing-title">
 +              {{
 +                store.activePlayer.current_media?.title ||
-+                store.activePlayer.name
++                getPlayerDisplayName(store.activePlayer)
 +              }}
 +            </MarqueeText>
 +            <!-- placeholder when no artist, so the artwork position stays fixed -->
@@ -155,13 +149,15 @@ index ee44fe9..d2abe42 100644
 +          />
 +        </div>
  
--      <div class="now-playing-timeline">
+-      <!-- seeking or switching the time display is not a way out -->
+-      <div class="now-playing-timeline" @click.stop>
 -        <PlayerTimeline
 -          :show-labels="true"
 -          :color="timelineColor"
 -          :waveform="waveformData"
 -        />
-+        <div class="now-playing-timeline">
++        <!-- seeking or switching the time display is not a way out -->
++        <div class="now-playing-timeline" @click.stop>
 +          <PlayerTimeline
 +            :show-labels="true"
 +            :color="timelineColor"
@@ -178,7 +174,7 @@ index ee44fe9..d2abe42 100644
  import LyricsViewer from "@/components/LyricsViewer.vue";
  import MarqueeText from "@/components/MarqueeText.vue";
  import VisualizerCanvas from "@/components/VisualizerCanvas.vue";
-@@ -80,6 +93,7 @@ import { MarqueeTextSync } from "@/helpers/marquee_text_sync";
+@@ -102,6 +114,7 @@ import { getPlayerDisplayName, resolvePlayer } from "@/helpers/players";
  import {
    type StreamFormat,
    formatStreamLine,
@@ -186,8 +182,8 @@ index ee44fe9..d2abe42 100644
    nowPlayingArtwork,
  } from "@/helpers/now_playing_details";
  import {
-@@ -114,15 +128,24 @@ const marqueeSync = new MarqueeTextSync();
- const { waveformBins: waveformData } = useActiveTrackWaveform();
+@@ -182,15 +195,24 @@ const { waveformBins: waveformData } = useActiveTrackWaveform({
+ });
  
  // the artist's portrait is shown big when the server has one; the album art is the fallback
 +// the big picture is requested at the largest proxy size, so stretching it over half a TV stays sharp
@@ -215,7 +211,7 @@ index ee44fe9..d2abe42 100644
  // Lyrics for the track on screen, fetched once per track like the party dashboard does.
  const currentLyrics = ref<{ plain: string | null; synced: string | null }>({
    plain: null,
-@@ -208,6 +231,15 @@ const backgroundGradient = computed(() => {
+@@ -276,6 +298,15 @@ const backgroundGradient = computed(() => {
    padding: 5vh 5vw 9vh;
    box-sizing: border-box;
    color: var(--text-color, #fff);
@@ -230,8 +226,8 @@ index ee44fe9..d2abe42 100644
 +    sans-serif;
  }
  
- /* Lift content above the visualizer layer (z-index 0). */
-@@ -229,8 +261,11 @@ const backgroundGradient = computed(() => {
+ /* Lift content above the visualizer layer (z-index 0). Tailwind's utilities
+@@ -299,8 +330,11 @@ const backgroundGradient = computed(() => {
    opacity: 0.7;
  }
  
@@ -245,7 +241,7 @@ index ee44fe9..d2abe42 100644
  .now-playing-artwork {
    flex: 0 0 auto;
    margin-top: auto;
-@@ -241,7 +276,6 @@ const backgroundGradient = computed(() => {
+@@ -311,7 +345,6 @@ const backgroundGradient = computed(() => {
  }
  
  .now-playing-artwork-image {
@@ -253,7 +249,7 @@ index ee44fe9..d2abe42 100644
    flex: 0 0 auto;
    width: min(70vh, 90vw);
    height: min(70vh, 90vw);
-@@ -263,9 +297,12 @@ const backgroundGradient = computed(() => {
+@@ -333,9 +366,12 @@ const backgroundGradient = computed(() => {
    background: rgba(255, 255, 255, 0.08);
  }
  
@@ -267,7 +263,7 @@ index ee44fe9..d2abe42 100644
    margin-block: auto;
    width: 100%;
    max-width: 900px;
-@@ -273,25 +310,40 @@ const backgroundGradient = computed(() => {
+@@ -343,25 +379,40 @@ const backgroundGradient = computed(() => {
    overflow: hidden;
  }
  
@@ -315,7 +311,7 @@ index ee44fe9..d2abe42 100644
  }
  
  .now-playing-lyrics {
-@@ -308,57 +360,135 @@ const backgroundGradient = computed(() => {
+@@ -378,57 +429,135 @@ const backgroundGradient = computed(() => {
    max-width: 900px;
  }
  
@@ -478,7 +474,7 @@ index ee44fe9..d2abe42 100644
 -}
  </style>
 diff --git a/tests/helpers/now_playing_details.test.ts b/tests/helpers/now_playing_details.test.ts
-index 3b08ea5..63d65ca 100644
+index 3b08ea5a942e364415ef0da453ccad3b67905627..63d65ca220668d22a1db48f53896a02ba36240f2 100644
 --- a/tests/helpers/now_playing_details.test.ts
 +++ b/tests/helpers/now_playing_details.test.ts
 @@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
@@ -523,6 +519,3 @@ index 3b08ea5..63d65ca 100644
 +    expect(largeImageUrl("")).toBe("");
 +  });
 +});
--- 
-2.43.0
-

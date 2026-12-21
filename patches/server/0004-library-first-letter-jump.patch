@@ -31,639 +31,139 @@ A, and a letter nothing is filed under simply opens at whatever follows it.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01VpS6zTXcRdworxLZ6Dp1De
----
- .../controllers/music/media/albums.py         |   4 +
- .../controllers/music/media/artists.py        |   4 +
- .../controllers/music/media/audiobooks.py     |  10 +
- .../controllers/music/media/base.py           |  88 ++++++-
- .../controllers/music/media/genres.py         |   4 +
- .../controllers/music/media/podcasts.py       |   6 +-
- .../controllers/music/media/tracks.py         |   4 +
- .../music/test_library_first_letter_jump.py   | 226 ++++++++++++++++++
- 8 files changed, 344 insertions(+), 2 deletions(-)
- create mode 100644 tests/controllers/music/test_library_first_letter_jump.py
 
-diff --git a/music_assistant/controllers/music/media/albums.py b/music_assistant/controllers/music/media/albums.py
-index 719012c..3790bf6 100644
---- a/music_assistant/controllers/music/media/albums.py
-+++ b/music_assistant/controllers/music/media/albums.py
-@@ -166,6 +166,8 @@ class AlbumsController(MediaControllerBase[Album]):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -236,6 +238,8 @@ class AlbumsController(MediaControllerBase[Album]):
-         result = await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             genre_ids=genre,
-             limit=limit,
-             offset=offset,
-diff --git a/music_assistant/controllers/music/media/artists.py b/music_assistant/controllers/music/media/artists.py
-index c543af6..16d4daf 100644
---- a/music_assistant/controllers/music/media/artists.py
-+++ b/music_assistant/controllers/music/media/artists.py
-@@ -158,6 +158,8 @@ class ArtistsController(MediaControllerBase[Artist]):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -204,6 +206,8 @@ class ArtistsController(MediaControllerBase[Artist]):
-         return await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             genre_ids=genre,
-             limit=limit,
-             offset=offset,
-diff --git a/music_assistant/controllers/music/media/audiobooks.py b/music_assistant/controllers/music/media/audiobooks.py
-index ce1bcb9..a9a87da 100644
---- a/music_assistant/controllers/music/media/audiobooks.py
-+++ b/music_assistant/controllers/music/media/audiobooks.py
-@@ -152,6 +152,8 @@ class AudiobooksController(MediaControllerBase[Audiobook]):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str = "sort_name",
-@@ -170,6 +172,8 @@ class AudiobooksController(MediaControllerBase[Audiobook]):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str = "sort_name",
-@@ -188,6 +192,8 @@ class AudiobooksController(MediaControllerBase[Audiobook]):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str = "sort_name",
-@@ -205,6 +211,8 @@ class AudiobooksController(MediaControllerBase[Audiobook]):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -243,6 +251,8 @@ class AudiobooksController(MediaControllerBase[Audiobook]):
-         result = await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             genre_ids=genre,
-             limit=limit,
-             offset=offset,
 diff --git a/music_assistant/controllers/music/media/base.py b/music_assistant/controllers/music/media/base.py
-index 05461e7..83dbb2f 100644
+index cc1e0f09c2032711d03a9863b017611cfb38fdac..a8589696185d00afabdfde0713e363fabbb41fbb 100644
 --- a/music_assistant/controllers/music/media/base.py
 +++ b/music_assistant/controllers/music/media/base.py
-@@ -429,6 +429,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str = "sort_name",
-@@ -447,6 +449,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str = "sort_name",
-@@ -465,6 +469,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str = "sort_name",
-@@ -482,6 +488,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -499,6 +507,15 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
- 
-         :param favorite: Filter by favorite status.
-         :param search: Filter by search query.
-+        :param starts_from: Drop the items filed before this letter, leaving the listing
-+            starting there and running on to the end - a jump into a long library rather
-+            than a filter, so scrolling carries on into the letters after it. Compared
-+            against whichever name the current ``order_by`` sorts on, so the item it starts
-+            at is the one that really appears there: sorted by sort name, "The Beatles" is
-+            filed under B, not T.
-+        :param starts_before: Drop the items filed at or after this letter. The mirror of
-+            ``starts_from``, for walking back up out of a jump: ask for it with the ordering
-+            reversed and you get the items immediately before that letter, nearest first.
-         :param limit: Maximum number of items to return.
-         :param offset: Number of items to skip.
-         :param order_by: Order by field (e.g. 'sort_name', 'timestamp_added').
-@@ -522,6 +539,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         items = await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             limit=limit,
-             offset=offset,
-             order_by=order_by,
-@@ -544,6 +563,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-                 limit=limit,
-                 offset=offset,
-                 favorite=favorite,
-+                starts_from=starts_from,
-+                starts_before=starts_before,
-                 order_by=order_by,
-                 provider=provider,
-                 genre=genre,
-@@ -1420,6 +1441,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str | None = None,
-@@ -1441,6 +1464,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str | None = None,
-@@ -1462,6 +1487,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             self,
-             favorite: bool | None = None,
-             search: str | None = None,
-+            starts_from: str | None = None,
-+            starts_before: str | None = None,
-             limit: int = 500,
-             offset: int = 0,
-             order_by: str | None = None,
-@@ -1483,6 +1510,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str | None = None,
-@@ -1512,6 +1541,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-                 join_parts=join_parts,
-                 favorite=favorite,
-                 search=search if not collapse_collections else None,
-+                starts_from=starts_from,
-+                starts_before=starts_before,
-                 genre_ids=genre_ids,
-                 provider_filter=provider_filter,
-                 played_only=played_only,
-@@ -1526,6 +1557,9 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-                 query_params=query_params,
-                 favorite=favorite,
-                 search=search if not collapse_collections else None,
-+                starts_from=starts_from,
-+                starts_before=starts_before,
-+                order_by=order_by,
-                 genre_ids=genre_ids,
-                 provider_filter=provider_filter,
-                 played_only=played_only,
-@@ -1777,6 +1811,42 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         """Return the SQL WHERE clause fragment used for search filtering."""
-         return search_name_match_clause(self.db_table, search, "search", query_params)
- 
-+    @final
-+    def _letter_bound_clause(
-+        self,
-+        letter_value: str,
-+        order_by: str | None,
-+        query_params: dict[str, Any],
-+        below: bool = False,
-+    ) -> str:
-+        """
-+        Return the SQL WHERE clause fragment that bounds a listing at a letter.
-+
-+        :param letter_value: The letter to bound at.
-+        :param order_by: The ordering this query will use, which decides which name column
-+            the letter is compared against.
-+        :param query_params: Query params dict; the clause's bound params are added to it.
-+        :param below: Keep the side before the jump when the listing order is reversed.
-+        :raises ValueError: If the letter is not a single ASCII letter.
-+        """
-+        letter = letter_value.lower()
-+        if len(letter) != 1 or not ("a" <= letter <= "z"):
-+            msg = f"a letter bound must be a single letter, got {letter_value!r}"
-+            raise ValueError(msg)
-+        # follow the ordering's own column, or the jump would land somewhere the list does
-+        # not agree with: sorted by sort name, "The Beatles" is filed under B, not under T
-+        name_column = "search_name" if order_by in ("name", "name_desc") else "search_sort_name"
-+        column = f"{self.db_table}.{name_column}"
-+        # An exclusive next-letter bound includes every name filed under this letter.
-+        # Descending queries reverse which side of the boundary the listing displays.
-+        descending = order_by in ("name_desc", "sort_name_desc")
-+        use_upper_bound = descending != below
-+        boundary = chr(ord(letter) + 1) if use_upper_bound else letter
-+        operator = "<" if descending else ">="
-+        param = "starts_before" if below else "starts_from"
-+        query_params[param] = boundary
-+        return f"{column} {operator} :{param}"
-+
-     @final
-     def _preprocess_search(self, search: str | None) -> str | None:
-         """Normalize the search string for use in the search filter clauses."""
-@@ -1809,6 +1879,9 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         search: str | None,
-         genre_ids: list[int] | None,
-         provider_filter: list[str] | None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-+        order_by: str | None = None,
-         played_only: bool = False,
-         limit: int = 500,
-         in_library_only: bool = False,
-@@ -1824,6 +1897,9 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-             query_params=query_params,
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-+            order_by=order_by,
-             genre_ids=genre_ids,
-             provider_filter=provider_filter,
-             played_only=played_only,
-@@ -1849,7 +1925,7 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         join_parts.clear()
- 
-     @final
--    def _apply_filters(
-+    def _apply_filters(  # noqa: PLR0913
-         self,
-         query_parts: list[str],
-         query_params: dict[str, Any],
-@@ -1857,6 +1933,9 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         search: str | None,
-         genre_ids: list[int] | None,
-         provider_filter: list[str] | None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-+        order_by: str | None = None,
-         played_only: bool = False,
-         in_library_only: bool = False,
-         reachable_via: list[str] | None = None,
-@@ -1865,6 +1944,13 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
-         # handle search
-         if search:
-             query_parts.append(self._search_filter_clause(search, query_params))
-+        # handle the first-letter jump, and the walk back up out of one
-+        if starts_from:
-+            query_parts.append(self._letter_bound_clause(starts_from, order_by, query_params))
-+        if starts_before:
-+            query_parts.append(
-+                self._letter_bound_clause(starts_before, order_by, query_params, below=True)
+@@ -393,6 +393,13 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
+             required_scope=Scope.LIBRARY_READ,
+             allow_impersonation=True,
+         )
++        if self.media_type in (
++            MediaType.AUDIOBOOK, MediaType.GENRE, MediaType.PLAYLIST, MediaType.PODCAST, MediaType.RADIO
++        ):
++            self.mass.register_api_command(
++                f"music/{api_base}/letter_index", self.extra_letter_index,
++                required_scope=Scope.LIBRARY_READ, allow_impersonation=True,
 +            )
-         # handle favorite filter
-         if favorite is not None:
-             query_parts.append(f"{self.db_table}.favorite = :favorite")
+         # Backward compatibility alias - prefer the generic "get" endpoint
+         self.mass.register_api_command(
+             f"music/{api_base}/get_{self.media_type}",
+@@ -3442,6 +3449,38 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
+ 
+         return sql_query, base_query_params
+ 
++    def extra_letter_listing_filters(
++        self, query_params: dict[str, Any], hide_empty: bool | None, content_type: str | None
++    ) -> list[str]:
++        """Return any additional conditions specific to this listing."""
++        return []
++
++    async def extra_letter_index(  # noqa: PLR0913
++        self,
++        favorite: bool | None = None,
++        search: str | None = None,
++        provider: str | list[str] | None = None,
++        genre: int | list[int] | None = None,
++        *,
++        sort_field: SortField | None = None,
++        sort_direction: SortDirection | None = None,
++        collapse_collections: bool = False,
++        hide_empty: bool | None = None,
++        content_type: str | None = None,
++    ) -> list[dict[str, str | int]]:
++        """Return the first row for each letter, matching the listing's filters."""
++        if collapse_collections:
++            # Offsets into the raw book table do not match a collapsed listing.
++            return []
++        query_params: dict[str, Any] = {}
++        query_parts = self.extra_letter_listing_filters(query_params, hide_empty, content_type)
++        is_genre = self.media_type == MediaType.GENRE
++        return await self._library_letter_index(
++            query_parts, query_params, favorite, search, None if is_genre else provider,
++            None if is_genre else genre, False, sort_field, sort_direction, None,
++            in_library_only=not is_genre,
++        )
++
+     @final
+     async def _library_letter_index(
+         self,
+@@ -3455,6 +3494,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
+         sort_field: SortField | None,
+         sort_direction: SortDirection | None,
+         reachable_via: list[str] | None,
++        *,
++        in_library_only: bool = True,
+     ) -> list[dict[str, str | int]]:
+         """Return the row offset where each starting letter begins in a library listing."""
+         field, direction = self.resolve_sort(sort_field, sort_direction)
+@@ -3469,9 +3510,12 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
+             favorite=favorite,
+             search=None,
+             genre_ids=self._preprocess_genre_ids(genre),
+-            provider_filter=self._provider_filter_considering_reachability(provider, reachable_via),
++            provider_filter=(
++                self._provider_filter_considering_reachability(provider, reachable_via)
++                if in_library_only else None
++            ),
+             played_only=played_only,
+-            in_library_only=True,
++            in_library_only=in_library_only,
+             reachable_via=reachable_via,
+         )
+         query_parts.extend(self.listing_filter(query_params))
 diff --git a/music_assistant/controllers/music/media/genres.py b/music_assistant/controllers/music/media/genres.py
-index 61b3bcd..e7fd940 100644
+index 731c7ca07ed1dc01bf2ccfa0cd53fa932b121bed..d6aa2e1553f693140e44aaf67704b0f0f5c50a07 100644
 --- a/music_assistant/controllers/music/media/genres.py
 +++ b/music_assistant/controllers/music/media/genres.py
-@@ -301,6 +301,8 @@ class GenreController(MediaControllerBase[Genre]):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -369,6 +371,8 @@ class GenreController(MediaControllerBase[Genre]):
-         items = await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             limit=limit,
-             offset=offset,
-             order_by=order_by,
-diff --git a/music_assistant/controllers/music/media/podcasts.py b/music_assistant/controllers/music/media/podcasts.py
-index 5773cfe..92e7814 100644
---- a/music_assistant/controllers/music/media/podcasts.py
-+++ b/music_assistant/controllers/music/media/podcasts.py
-@@ -75,10 +75,12 @@ class PodcastsController(MediaControllerBase[Podcast]):
-             FROM podcasts"""
-         return query, {}
+@@ -1401,6 +1401,12 @@ class GenreController(MediaControllerBase[Genre]):
+             {"metadata": serialize_to_json(genre.metadata)},
+         )
  
--    async def library_items(
-+    async def library_items(  # noqa: PLR0913
++    def extra_letter_listing_filters(
++        self, query_params: dict[str, Any], hide_empty: bool | None, content_type: str | None
++    ) -> list[str]:
++        """Use the same taxonomy, exclusions and empty rule as library_items."""
++        return self._listing_query_parts(query_params, hide_empty=hide_empty, content_type=content_type)
++
+     def _listing_query_parts(
          self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -112,6 +114,8 @@ class PodcastsController(MediaControllerBase[Podcast]):
-         result = await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             genre_ids=genre,
-             limit=limit,
-             offset=offset,
-diff --git a/music_assistant/controllers/music/media/tracks.py b/music_assistant/controllers/music/media/tracks.py
-index 17eaea0..0029bee 100644
---- a/music_assistant/controllers/music/media/tracks.py
-+++ b/music_assistant/controllers/music/media/tracks.py
-@@ -241,6 +241,8 @@ class TracksController(MediaControllerBase[Track]):
-         self,
-         favorite: bool | None = None,
-         search: str | None = None,
-+        starts_from: str | None = None,
-+        starts_before: str | None = None,
-         limit: int = 500,
-         offset: int = 0,
-         order_by: str = "sort_name",
-@@ -311,6 +313,8 @@ class TracksController(MediaControllerBase[Track]):
-         result = await self.get_library_items_by_query(
-             favorite=favorite,
-             search=search,
-+            starts_from=starts_from,
-+            starts_before=starts_before,
-             genre_ids=genre,
-             limit=limit,
-             offset=offset,
+         query_params: dict[str, Any],
 diff --git a/tests/controllers/music/test_library_first_letter_jump.py b/tests/controllers/music/test_library_first_letter_jump.py
 new file mode 100644
-index 0000000..0c667ae
+index 0000000000000000000000000000000000000000..e1364ba6de5fc053ace74adf5a0aaff72b8d49dc
 --- /dev/null
 +++ b/tests/controllers/music/test_library_first_letter_jump.py
-@@ -0,0 +1,226 @@
-+"""
-+Tests for the first-letter jump on library listings.
-+
-+A large library is unreachable by scrolling: the listing pages 50 items at a time, so
-+getting to T means dozens of round-trips. ``starts_from`` drops everything filed before
-+a letter, leaving the listing starting there and running on to the end - a jump rather
-+than a filter, so scrolling carries on into the letters after it.
-+
-+The interesting part is *which* name it compares against - it has to be the one the
-+current ordering uses, or the jump lands somewhere the list does not agree with.
-+"""
-+
-+from __future__ import annotations
-+
-+from typing import Any
-+from unittest.mock import patch
-+from uuid import uuid4
+@@ -0,0 +1,31 @@
++"""The fork's remaining index endpoints share upstream's letter-index contract."""
++from unittest.mock import AsyncMock
 +
 +import pytest
-+from music_assistant_models.media_items import Artist, ProviderMapping
++from music_assistant_models.enums import MediaType, SortField
 +
-+from music_assistant.mass import MusicAssistant
-+
-+pytestmark = pytest.mark.asyncio
-+
-+# name -> sort_name, covering every way a name can land somewhere surprising
-+SEEDED_ARTISTS: dict[str, str | None] = {
-+    "The Beatles": "Beatles, The",
-+    "Talk Talk": None,
-+    "Tool": None,
-+    "Ätna": None,
-+    "Sigur Rós": None,
-+    "1975": None,
-+    "!!!": None,
-+}
++from music_assistant.controllers.music.media.base import MediaControllerBase
 +
 +
-+def _mapping() -> ProviderMapping:
-+    """Create a provider mapping with a unique provider item id."""
-+    return ProviderMapping(
-+        item_id=uuid4().hex,
-+        provider_domain="prov_a",
-+        provider_instance="prov_a_inst",
-+        in_library=True,
++@pytest.mark.parametrize("name", ["audiobooks", "genres", "playlists", "podcasts", "radios"])
++async def test_fork_index_is_registered(music_mass_module, name):
++    assert f"music/{name}/letter_index" in music_mass_module.command_handlers
++
++
++async def test_playlist_index_passes_listing_filters():
++    controller = AsyncMock()
++    controller.media_type = MediaType.PLAYLIST
++    controller.extra_letter_listing_filters = lambda *args: []
++    await MediaControllerBase.extra_letter_index(
++        controller, favorite=True, provider="example", sort_field=SortField.NAME
++    )
++    controller._library_letter_index.assert_awaited_once_with(
++        [], {}, True, None, "example", None, False, SortField.NAME, None, None,
++        in_library_only=True,
 +    )
 +
 +
-+@pytest.fixture(scope="module")
-+async def lettered_mass(music_mass_module: MusicAssistant) -> MusicAssistant:
-+    """Return a database-only instance seeded with the artists above."""
-+    for name, sort_name in SEEDED_ARTISTS.items():
-+        await music_mass_module.music.artists.add_item_to_library(
-+            Artist(
-+                item_id="0",
-+                provider="library",
-+                name=name,
-+                sort_name=sort_name,
-+                provider_mappings={_mapping()},
-+            )
-+        )
-+    return music_mass_module
-+
-+
-+async def _names(mass: MusicAssistant, **kwargs: Any) -> list[str]:
-+    """Return the names of the library artists matching the given listing arguments."""
-+    return [item.name for item in await mass.music.artists.library_items(**kwargs)]
-+
-+
-+async def test_the_letters_after_it_are_still_there(lettered_mass: MusicAssistant) -> None:
-+    """The point of a jump: what follows the letter stays in the listing, in order."""
-+    from_s = await _names(lettered_mass, starts_from="s", order_by="name")
-+    assert from_s == ["Sigur Rós", "Talk Talk", "The Beatles", "Tool"]
-+
-+
-+async def test_it_starts_at_the_letter(lettered_mass: MusicAssistant) -> None:
-+    """Everything filed before the letter is gone, so the listing opens where asked."""
-+    from_t = await _names(lettered_mass, starts_from="t", order_by="name")
-+    assert from_t[0] == "Talk Talk"
-+    assert "Sigur Rós" not in from_t
-+    assert "1975" not in from_t
-+
-+
-+async def test_it_follows_the_sort_name(lettered_mass: MusicAssistant) -> None:
-+    """Sorted by sort name, "The Beatles" is filed under B, so a jump to T is past it."""
-+    assert "The Beatles" in await _names(lettered_mass, starts_from="b", order_by="sort_name")
-+    assert "The Beatles" not in await _names(lettered_mass, starts_from="t", order_by="sort_name")
-+
-+
-+async def test_it_follows_the_plain_name(lettered_mass: MusicAssistant) -> None:
-+    """Sorted by name, the same artist is filed under T, so a jump to T reaches it."""
-+    assert "The Beatles" in await _names(lettered_mass, starts_from="t", order_by="name")
-+
-+
-+async def test_descending_jump_starts_at_the_letter(lettered_mass: MusicAssistant) -> None:
-+    """A descending listing starts with the selected letter, then runs toward A."""
-+    from_s = await _names(lettered_mass, starts_from="s", order_by="name_desc")
-+    assert from_s[0] == "Sigur Rós"
-+    assert "Talk Talk" not in from_s
-+    assert "Tool" not in from_s
-+
-+
-+async def test_descending_listing_can_page_back_above_the_letter(
-+    lettered_mass: MusicAssistant,
-+) -> None:
-+    """The reversed query returns the next higher letter nearest-first."""
-+    before_s = await _names(lettered_mass, starts_before="s", order_by="name")
-+    assert before_s == ["Talk Talk", "The Beatles", "Tool"]
-+
-+
-+async def test_diacritics_are_folded(lettered_mass: MusicAssistant) -> None:
-+    """A name is filed under the letter it reads as, not the codepoint it starts with."""
-+    from_a = await _names(lettered_mass, starts_from="a", order_by="name")
-+    assert "Ätna" in from_a
-+    # and the unlettered names sort below 'a', so a jump to A is already past them
-+    assert "1975" not in from_a
-+    assert "!!!" not in from_a
-+
-+
-+async def test_case_is_ignored(lettered_mass: MusicAssistant) -> None:
-+    """The caller may send either case for the letter."""
-+    assert await _names(lettered_mass, starts_from="T", order_by="name") == await _names(
-+        lettered_mass, starts_from="t", order_by="name"
-+    )
-+
-+
-+async def test_a_letter_with_nothing_of_its_own_lands_on_the_next_one(
-+    lettered_mass: MusicAssistant,
-+) -> None:
-+    """Nothing is filed under Q, so jumping there opens at whatever follows it."""
-+    assert await _names(lettered_mass, starts_from="q", order_by="name") == await _names(
-+        lettered_mass, starts_from="s", order_by="name"
-+    )
-+
-+
-+async def test_composes_with_the_other_filters(lettered_mass: MusicAssistant) -> None:
-+    """A jump narrows the same result set the other filters do, rather than replacing it."""
-+    assert await _names(lettered_mass, starts_from="s", search="tool", order_by="name") == ["Tool"]
-+    assert not await _names(lettered_mass, starts_from="u", search="tool", order_by="name")
-+
-+
-+@pytest.mark.parametrize("value", ["ab", "1", "$", "#"])
-+@pytest.mark.parametrize("bound", ["starts_from", "starts_before"])
-+async def test_rejects_a_value_that_is_not_a_letter(
-+    lettered_mass: MusicAssistant, value: str, bound: str
-+) -> None:
-+    """Anything that is not a single letter is refused, not quietly ignored."""
-+    with pytest.raises(ValueError, match="letter"):
-+        await lettered_mass.music.artists.library_items(**{bound: value})
-+
-+
-+async def test_the_way_back_up_out_of_a_jump(lettered_mass: MusicAssistant) -> None:
-+    """
-+    starts_before with the ordering reversed is how a jumped listing walks back up.
-+
-+    Asked that way it returns the items immediately before the letter, nearest first, so
-+    the caller reverses a page and puts it above what it already has.
-+    """
-+    before_t = await _names(lettered_mass, starts_before="t", order_by="name_desc")
-+    assert before_t == ["Sigur Rós", "Ätna", "1975", "!!!"]
-+    # reversed, that is exactly the run that precedes the jump
-+    assert list(reversed(before_t)) + await _names(
-+        lettered_mass, starts_from="t", order_by="name"
-+    ) == await _names(lettered_mass, order_by="name")
-+
-+
-+async def test_the_two_bounds_meet_without_overlapping(lettered_mass: MusicAssistant) -> None:
-+    """Whatever letter it is cut at, no item is in both halves and none is in neither."""
-+    for letter in "abcdefghijklmnopqrstuvwxyz":
-+        above = await _names(lettered_mass, starts_from=letter, order_by="sort_name")
-+        # starts_before is asked with the ordering reversed, as a listing walking back up does
-+        below = await _names(lettered_mass, starts_before=letter, order_by="sort_name_desc")
-+        assert not set(above) & set(below), letter
-+        assert sorted(above + below) == sorted(SEEDED_ARTISTS), letter
-+
-+
-+async def test_a_random_listing_still_loads(lettered_mass: MusicAssistant) -> None:
-+    """A random ordering builds its own subquery, which the letter bound must reach too."""
-+    # random has no name column of its own, so the jump files by sort name
-+    assert sorted(await _names(lettered_mass, order_by="random")) == sorted(SEEDED_ARTISTS)
-+    from_s = await _names(lettered_mass, starts_from="s", order_by="random")
-+    assert sorted(from_s) == ["Sigur Rós", "Talk Talk", "Tool"]
-+
-+
-+async def test_an_empty_value_is_no_jump_at_all(lettered_mass: MusicAssistant) -> None:
-+    """Falsy means the whole library, the same way the other filters read it."""
-+    assert sorted(await _names(lettered_mass, starts_from="")) == sorted(SEEDED_ARTISTS)
-+
-+
-+async def test_the_jump_reads_the_index_rather_than_scanning(
-+    lettered_mass: MusicAssistant,
-+) -> None:
-+    """
-+    The point of a comparison on the name column is that SQLite can seek into the index.
-+
-+    A LIKE or a substr() would be correct too but leaves the planner free to scan the whole
-+    table, which is the case this exists to avoid on a library with thousands of rows.
-+    """
-+    database = lettered_mass.music.database
-+    controller = lettered_mass.music.artists
-+    captured: dict[str, Any] = {}
-+    orig = database.get_rows_from_query
-+
-+    async def spy(
-+        query: str,
-+        params: dict[str, Any] | None = None,
-+        limit: int = 500,
-+        offset: int = 0,
-+        _captured: dict[str, Any] = captured,
-+        _orig: Any = orig,
-+    ) -> list[Any]:
-+        _captured["query"], _captured["params"] = query, params
-+        result: list[Any] = await _orig(query, params, limit=limit, offset=offset)
-+        return result
-+
-+    with patch.object(database, "get_rows_from_query", spy):
-+        await controller.library_items(starts_from="t", order_by="sort_name")
-+    plan_rows = await database.get_rows_from_query(
-+        f"EXPLAIN QUERY PLAN {captured['query']} LIMIT 500 OFFSET 0",
-+        captured["params"],
-+        limit=0,
-+    )
-+    details = [row["detail"] for row in plan_rows]
-+    table = controller.db_table
-+    assert any(
-+        f"{table}_search_sort_name_idx" in detail and "SEARCH" in detail for detail in details
-+    ), details
--- 
-2.39.5 (Apple Git-154)
-
++async def test_collapsed_book_rows_do_not_take_raw_row_offsets():
++    controller = AsyncMock()
++    assert not await MediaControllerBase.extra_letter_index(controller, collapse_collections=True)
++    controller._library_letter_index.assert_not_called()

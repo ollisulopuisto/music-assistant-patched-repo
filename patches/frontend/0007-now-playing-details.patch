@@ -12,19 +12,10 @@ and it shows the track's lyrics, fetched once per track as the party dashboard d
 
 Helpers and their tests come first; the dashboard test stubs the lyrics clock, which
 reads the queue API this test does not provide.
----
- src/helpers/now_playing_details.ts          |  58 ++++++++
- src/plugins/api/interfaces.ts               |   2 +
- src/views/DashboardNowPlayingView.vue       | 148 +++++++++++++++++++-
- tests/helpers/now_playing_details.test.ts   |  70 +++++++++
- tests/views/DashboardNowPlayingView.test.ts |   6 +
- 5 files changed, 277 insertions(+), 7 deletions(-)
- create mode 100644 src/helpers/now_playing_details.ts
- create mode 100644 tests/helpers/now_playing_details.test.ts
 
 diff --git a/src/helpers/now_playing_details.ts b/src/helpers/now_playing_details.ts
 new file mode 100644
-index 0000000..b77aaf0
+index 0000000000000000000000000000000000000000..b77aaf0a6402bb7cd277c14809a9559c572f5274
 --- /dev/null
 +++ b/src/helpers/now_playing_details.ts
 @@ -0,0 +1,58 @@
@@ -87,10 +78,10 @@ index 0000000..b77aaf0
 +  return albumImageUrl || null;
 +}
 diff --git a/src/plugins/api/interfaces.ts b/src/plugins/api/interfaces.ts
-index 2ea3174..869a672 100644
+index f00d53f7173e7247882d8aaac15e47c429d591d9..8e92727c459f4b215d03ccf271fd3f71341829d3 100644
 --- a/src/plugins/api/interfaces.ts
 +++ b/src/plugins/api/interfaces.ts
-@@ -1375,6 +1375,8 @@ export interface PlayerMedia {
+@@ -1765,6 +1765,8 @@ export interface PlayerMedia {
    elapsed_time: number | null;
    elapsed_time_last_updated: number | null;
    queue_item_id: string | null; // only set for requests from the queue controller
@@ -100,10 +91,10 @@ index 2ea3174..869a672 100644
  
  export interface PlayerSource {
 diff --git a/src/views/DashboardNowPlayingView.vue b/src/views/DashboardNowPlayingView.vue
-index c679a55..ee44fe9 100644
+index 394c65cb6b4597b361d2dbe43caf7240d2470997..74bfc1d61c63fab36041949d75fba54ba0d41817 100644
 --- a/src/views/DashboardNowPlayingView.vue
 +++ b/src/views/DashboardNowPlayingView.vue
-@@ -41,9 +41,22 @@
+@@ -59,9 +59,22 @@
            <MarqueeText :sync="marqueeSync" class="now-playing-subtitle">
              {{ store.activePlayer.current_media?.artist || " " }}
            </MarqueeText>
@@ -123,10 +114,10 @@ index c679a55..ee44fe9 100644
 +        />
 +      </div>
 +
-       <div class="now-playing-timeline">
+       <!-- seeking or switching the time display is not a way out -->
+       <div class="now-playing-timeline" @click.stop>
          <PlayerTimeline
-           :show-labels="true"
-@@ -56,23 +69,32 @@
+@@ -75,15 +88,22 @@
  </template>
  
  <script setup lang="ts">
@@ -134,10 +125,13 @@ index c679a55..ee44fe9 100644
  import MarqueeText from "@/components/MarqueeText.vue";
  import VisualizerCanvas from "@/components/VisualizerCanvas.vue";
  import PlayerIcon from "@/components/PlayerIcon.vue";
+ import { Button } from "@/components/ui/button";
  import { useActiveTrackWaveform } from "@/composables/useActiveTrackWaveform";
+ import { useEscapeBack } from "@/composables/useEscapeBack";
 +import { useLyricsElapsedTime } from "@/composables/lyrics/useLyricsElapsedTime";
  import { useVisualizer } from "@/composables/visualizer/useVisualizer";
  import { MarqueeTextSync } from "@/helpers/marquee_text_sync";
+ import { getPlayerDisplayName, resolvePlayer } from "@/helpers/players";
 +import {
 +  type StreamFormat,
 +  formatStreamLine,
@@ -146,23 +140,26 @@ index c679a55..ee44fe9 100644
  import {
    type ImageColorPalette,
    getMediaImageUrl,
-   paletteFromServer,
+@@ -91,13 +111,15 @@ import {
  } from "@/helpers/utils";
  import PlayerTimeline from "@/layouts/default/PlayerOSD/PlayerTimeline.vue";
+ import { authManager } from "@/plugins/auth";
 +import api from "@/plugins/api";
 +import { MediaType, type Track } from "@/plugins/api/interfaces";
  import { $t } from "@/plugins/i18n";
+ import router from "@/plugins/router";
  import { store } from "@/plugins/store";
  import { useColorMode } from "@vueuse/core";
  import Color from "color";
--import { computed, onMounted } from "vue";
-+import { computed, onMounted, ref, watch } from "vue";
+ import { X } from "@lucide/vue";
+-import { computed, onMounted, onUnmounted } from "vue";
++import { computed, onMounted, onUnmounted, ref, watch } from "vue";
  import { useRoute } from "vue-router";
  
  const route = useRoute();
-@@ -91,8 +113,57 @@ const marqueeSync = new MarqueeTextSync();
- // Waveform is always on here: the guest session has no show_waveform preference, so it defaults on.
- const { waveformBins: waveformData } = useActiveTrackWaveform();
+@@ -159,8 +181,57 @@ const { waveformBins: waveformData } = useActiveTrackWaveform({
+   ignorePreference: true,
+ });
  
 -const artworkUrl = computed(
 -  () => getMediaImageUrl(store.activePlayer?.current_media?.image_url) || null,
@@ -220,7 +217,7 @@ index c679a55..ee44fe9 100644
  );
  
  const {
-@@ -172,8 +243,8 @@ const backgroundGradient = computed(() => {
+@@ -242,8 +313,8 @@ const backgroundGradient = computed(() => {
  .now-playing-artwork-image {
    /* flex-basis auto with no shrink: the square must never be squashed to fit */
    flex: 0 0 auto;
@@ -231,7 +228,7 @@ index c679a55..ee44fe9 100644
    aspect-ratio: 1;
    object-fit: cover;
    border-radius: 12px;
-@@ -182,8 +253,8 @@ const backgroundGradient = computed(() => {
+@@ -252,8 +323,8 @@ const backgroundGradient = computed(() => {
  
  .now-playing-artwork-fallback {
    flex: 0 0 auto;
@@ -242,7 +239,7 @@ index c679a55..ee44fe9 100644
    aspect-ratio: 1;
    border-radius: 12px;
    display: flex;
-@@ -216,12 +287,75 @@ const backgroundGradient = computed(() => {
+@@ -286,12 +357,75 @@ const backgroundGradient = computed(() => {
    margin-top: 0.25rem;
  }
  
@@ -320,7 +317,7 @@ index c679a55..ee44fe9 100644
  .now-playing-timeline :deep(.text-caption) {
 diff --git a/tests/helpers/now_playing_details.test.ts b/tests/helpers/now_playing_details.test.ts
 new file mode 100644
-index 0000000..3b08ea5
+index 0000000000000000000000000000000000000000..3b08ea5a942e364415ef0da453ccad3b67905627
 --- /dev/null
 +++ b/tests/helpers/now_playing_details.test.ts
 @@ -0,0 +1,70 @@
@@ -395,11 +392,11 @@ index 0000000..3b08ea5
 +  });
 +});
 diff --git a/tests/views/DashboardNowPlayingView.test.ts b/tests/views/DashboardNowPlayingView.test.ts
-index 70eac3a..86bd294 100644
+index 3d6dccae17b2f8d3ab7a2f7b1d46da98bf10723b..8039e8ed8d10fc255a5178e9724c61cae7c6dd44 100644
 --- a/tests/views/DashboardNowPlayingView.test.ts
 +++ b/tests/views/DashboardNowPlayingView.test.ts
-@@ -46,6 +46,12 @@ vi.mock("@/plugins/i18n", () => ({
-   $t: (key: string) => key,
+@@ -66,6 +66,12 @@ vi.mock("@/helpers/players", async (importOriginal) => ({
+     .resolvePlayer,
  }));
  
 +// The lyrics clock reads the queue API, which this test does not stub; the lyrics path has its own tests.
@@ -411,6 +408,3 @@ index 70eac3a..86bd294 100644
  vi.mock("@vueuse/core", () => ({
    useColorMode: () => ({ value: "light" }),
  }));
--- 
-2.43.0
-
