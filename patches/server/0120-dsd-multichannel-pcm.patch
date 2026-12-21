@@ -171,8 +171,8 @@ index fea9138b125dbfc3dd859160c73a422cb6905b9d..73d0314d0a5445a6fd6c4bc99e6615bd
          closest supported rate. No F32 widening — realtime sources skip every
 -        processing stage that would otherwise need it. Surround sources are
 -        still folded down to stereo, which every output path requires anyway.
-+        processing stage that would otherwise need it. Output channels follow
-+        the player's stereo or multichannel setting.
++        processing stage that would otherwise need it. Surround sources are
++        still folded down to stereo on this realtime path.
  
          :param player: The player requesting the stream.
          :param streamdetails: Stream details for the AudioSource item.
@@ -758,13 +758,11 @@ index 7723f6edb53f41636c66b413cb3e7e6d9119b56e..9f7f2f91bc67eebe295246f2e4419f2d
      realtime_pcm_pacer,
      resolve_output_player_ids,
      store_measured_duration,
-@@ -563,3 +565,38 @@ async def test_a_measured_duration_is_written_only_when_it_changes(mass: MusicAs
+@@ -563,3 +565,36 @@ async def test_a_measured_duration_is_written_only_when_it_changes(mass: MusicAs
          await store_measured_duration(mass, uri, 215.52)
          assert cache_set.await_count == 2
      assert await get_measured_duration(mass, uri) == 215.52
 +
-+    is_dsd_audio_format,
-+    preferred_pcm_sample_rate,
 +@pytest.mark.parametrize(
 +    ("audio_format", "expected_sample_rate"),
 +    [

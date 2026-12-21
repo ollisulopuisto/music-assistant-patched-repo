@@ -16,15 +16,14 @@ diff --git a/music_assistant/providers/chromecast/constants.py b/music_assistant
 index 57c4dd8846867e6d850b6cd600d912f08e1cb40f..be7e1e32828fcbc31bb39045f6d31ffb37ce358a 100644
 --- a/music_assistant/providers/chromecast/constants.py
 +++ b/music_assistant/providers/chromecast/constants.py
-@@ -16,6 +16,11 @@ CONF_DEFER_IDLE_VOLUME = "defer_idle_volume"
+@@ -16,6 +16,10 @@ CONF_DEFER_IDLE_VOLUME = "defer_idle_volume"
  DASHBOARD_NAMESPACE = "urn:x-cast:io.music-assistant.cast"
  
- # Seconds to wait for a Cast receiver to acknowledge an app launch.
 +# provider setting: minutes of idle playback after which a now-playing dashboard is closed
 +CONF_DASHBOARD_IDLE_CLOSE = "dashboard_idle_close"
 +DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES = 30
 +
-+
+ # Seconds to wait for a Cast receiver to acknowledge an app launch.
  APP_LAUNCH_TIMEOUT = 30.0
  
  # Seconds the receiver app is kept running after playback stopped, so a

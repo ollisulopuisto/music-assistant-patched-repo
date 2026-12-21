@@ -15,15 +15,6 @@ diff --git a/music_assistant/providers/chromecast/dashboard.py b/music_assistant
 index 635166eb2e04245b6b194162476b356e39553078..372279d615d22941314ee1113ad3f7005192ac54 100644
 --- a/music_assistant/providers/chromecast/dashboard.py
 +++ b/music_assistant/providers/chromecast/dashboard.py
-@@ -24,7 +24,7 @@ from .player import ChromecastPlayer
- if TYPE_CHECKING:
-     import asyncio
-     from collections.abc import Callable
--
-+    
-     from music_assistant_models.event import MassEvent
-     from pychromecast.controllers.receiver import CastStatus
-     from pychromecast.controllers.receiver import CastStatusListener as ReceiverStatusListener
 @@ -62,6 +62,8 @@ class _ActiveDashboardCast:
      loss_timer: asyncio.TimerHandle | None = None
      # which dashboard is showing; only a now-playing one is closed for idle playback

@@ -78,16 +78,36 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded759a728d
 --- /dev/null
 +++ b/tests/helpers/sleep_timer.test.ts
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,67 @@
 +import { getSleepTimerMenuItems } from "@/helpers/sleep_timer";
 +import api from "@/plugins/api";
++import {
++  MediaType,
++  PlaybackState,
++  SleepTimerMode,
++} from "@/plugins/api/interfaces";
 +import type { Player } from "@/plugins/api/interfaces";
 +import { beforeEach, describe, expect, it, vi } from "vitest";
 +
 +vi.mock("@/plugins/api", () => {
-+  const api = { setSleepTimer: vi.fn(), clearSleepTimer: vi.fn() };
++  const api = {
++    setSleepTimer: vi.fn(),
++    setBoundarySleepTimer: vi.fn(),
++    clearSleepTimer: vi.fn(),
++  };
 +  return { api, default: api };
 +});
++
++vi.mock("@/plugins/api/helpers", () => ({
++  resolvePlayerQueue: () => ({
++    ended: false,
++    state: PlaybackState.PLAYING,
++    current_item: {
++      duration: 180,
++      media_item: { media_type: MediaType.TRACK, metadata: { chapters: [] } },
++    },
++  }),
++}));
 +
 +const player = { player_id: "p1", sleep_timer_expires_at: null } as Player;
 +
@@ -102,14 +122,18 @@ index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded
 +    expect(api.setSleepTimer).toHaveBeenCalledWith("p1", 1800);
 +  });
 +
-+  it("offers to stop at the end of the track or chapter", () => {
-+    find("sleep_timer_track_end")!.action!();
-+    expect(api.setSleepTimer).toHaveBeenCalledWith("p1", 0, "track_end");
++  it("offers to stop at the end of the track", () => {
++    find("sleep_timer_end_of_item.track")!.action!();
++    expect(api.setSleepTimer).toHaveBeenCalledWith(
++      "p1",
++      undefined,
++      SleepTimerMode.END_OF_ITEM,
++    );
 +  });
 +
 +  it("offers to stop at the end of the album", () => {
 +    find("sleep_timer_album_end")!.action!();
-+    expect(api.setSleepTimer).toHaveBeenCalledWith("p1", 0, "album_end");
++    expect(api.setBoundarySleepTimer).toHaveBeenCalledWith("p1", "album_end");
 +  });
 +
 +  it("offers to finish the last track or chapter that ends within a time", () => {
@@ -119,6 +143,6 @@ index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded
 +      (item) => item.label === "sleep_timer_fit_preset.30",
 +    )!;
 +    thirty.action!();
-+    expect(api.setSleepTimer).toHaveBeenCalledWith("p1", 1800, "fit");
++    expect(api.setBoundarySleepTimer).toHaveBeenCalledWith("p1", "fit", 1800);
 +  });
 +});
