@@ -1,0 +1,121 @@
+From 977fae4f2fcf2d8bea32362c97752b6038c0fef8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 14:08:52 +0000
+Subject: [PATCH] Page a podcast's episodes from memory instead of rebuilding
+ them for every page
+
+A page of episodes read the whole cached listing back and rebuilt every episode. Pages
+now read the shared in-memory listing that playlists use. The user's progress is filled
+in on copies, as it changes while listening and must not stay on the shared episodes,
+and a page is copied before it is handed out.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
+---
+ .../controllers/music/media/podcasts.py       |  9 ++++-
+ .../music/test_podcast_episodes.py            | 39 +++++++++++++++++++
+ 2 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/music_assistant/controllers/music/media/podcasts.py b/music_assistant/controllers/music/media/podcasts.py
+index 9278869..f42827f 100644
+--- a/music_assistant/controllers/music/media/podcasts.py
++++ b/music_assistant/controllers/music/media/podcasts.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import asyncio
+ from collections.abc import AsyncGenerator
+ from contextlib import nullcontext
++from copy import copy, deepcopy
+ from datetime import UTC, datetime
+ from json import loads as json_loads
+ from typing import TYPE_CHECKING, Any, cast
+@@ -242,11 +243,15 @@ class PodcastsController(MediaControllerBase[Podcast]):
+                     create_uri(MediaType.PODCAST, provider.instance_id, item_id),
+                     lambda: self._list_provider_podcast(item_id, provider),
+                     item_type=PodcastEpisode,
++                    read_only=bool(limit),
+                 )
+         except MediaNotFoundError:
+             await self._mark_source_available(library_podcast, provider.instance_id, item_id, False)
+             raise
+         await self._mark_source_available(library_podcast, provider.instance_id, item_id, True)
++        if limit:
++            # the pages share the episodes, and progress filled in on them would outlive itself
++            episodes = [copy(x) for x in episodes]
+         # the progress the user made, as Music Assistant recorded it, is filled in on every
+         # request where it wins over what the provider reports, as it changes while listening
+         await self._set_resume_positions(episodes, provider.instance_id)
+@@ -254,7 +259,7 @@ class PodcastsController(MediaControllerBase[Podcast]):
+             episodes = [x for x in episodes if bool(x.fully_played) is fully_played]
+         if exclude_item_id is not None:
+             episodes = [x for x in episodes if x.item_id != exclude_item_id]
+-        return apply_listing(
++        page = apply_listing(
+             episodes,
+             ListingType.PODCAST_EPISODES,
+             search=search,
+@@ -264,6 +269,8 @@ class PodcastsController(MediaControllerBase[Podcast]):
+             offset=offset,
+             random_seed=random_seed,
+         )
++        # the parts of an episode are still shared; the caller gets its own
++        return deepcopy(page) if limit else page
+ 
+     async def iter_episodes(
+         self,
+diff --git a/tests/controllers/music/test_podcast_episodes.py b/tests/controllers/music/test_podcast_episodes.py
+index 75b85f9..d8ce64e 100644
+--- a/tests/controllers/music/test_podcast_episodes.py
++++ b/tests/controllers/music/test_podcast_episodes.py
+@@ -22,6 +22,7 @@ from music_assistant_models.media_items import Podcast, PodcastEpisode, Provider
+ 
+ from music_assistant.constants import DB_TABLE_MEDIA_PROGRESS
+ from music_assistant.controllers.cache import BYPASS_CACHE
++from music_assistant.controllers.music import listing_cache
+ from music_assistant.models.music_provider import MusicProvider
+ 
+ if TYPE_CHECKING:
+@@ -521,3 +522,41 @@ async def test_iter_episodes_lets_other_tasks_run_while_walking(mass: MusicAssis
+             pass
+     assert len(turns) == 10
+     assert all(later > earlier for earlier, later in pairwise(turns)), turns
++
++
++async def test_the_pages_of_a_podcast_share_one_rebuild(mass: MusicAssistant) -> None:
++    """Paging a long podcast rebuilds its cached listing once, not once per page."""
++    provider = _StubPodcastProvider(_episodes(6))
++    with _with_provider(mass, provider):
++        await mass.music.podcasts.episodes(PODCAST_ID, INSTANCE, limit=2)
++        with patch.object(listing_cache, "_rebuild", wraps=listing_cache._rebuild) as rebuild:
++            pages = [
++                await mass.music.podcasts.episodes(PODCAST_ID, INSTANCE, limit=2, offset=offset)
++                for offset in (0, 2, 4)
++            ]
++            assert rebuild.call_count == 1
++            # what a caller does to its episodes stays with that caller
++            pages[0][0].name = "Changed"
++            pages[0][0].provider_mappings.clear()
++            again = await mass.music.podcasts.episodes(PODCAST_ID, INSTANCE, limit=2)
++    assert [x.item_id for page in pages for x in page] == [f"ep{n}" for n in range(6, 0, -1)]
++    assert again[0].name != "Changed"
++    assert again[0].provider_mappings
++    assert provider.listings == 1
++
++
++async def test_progress_that_is_gone_does_not_stay_on_the_shared_episodes(
++    mass: MusicAssistant,
++) -> None:
++    """An episode whose recorded progress is removed shows none on the next page request."""
++    provider = _StubPodcastProvider(_episodes(2))
++    row = {"fully_played": True, "seconds_played": 0, "timestamp": 1_700_000_000}
++    podcasts = mass.music.podcasts
++    with _with_provider(mass, provider):
++        await podcasts.episodes(PODCAST_ID, INSTANCE, limit=2)
++        with patch.object(podcasts, "_get_resume_rows", AsyncMock(return_value={"ep2": row})):
++            played = await podcasts.episodes(PODCAST_ID, INSTANCE, limit=2)
++        with patch.object(podcasts, "_get_resume_rows", AsyncMock(return_value={})):
++            reset = await podcasts.episodes(PODCAST_ID, INSTANCE, limit=2)
++    assert played[0].fully_played is True
++    assert not reset[0].fully_played
+-- 
+2.43.0
+
