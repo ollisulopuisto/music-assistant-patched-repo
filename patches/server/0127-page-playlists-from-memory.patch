@@ -1,0 +1,323 @@
+From ad99bf1d448290ac62d3a18b3a3c46e4bf9a5d32 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 02:47:43 +0000
+Subject: [PATCH] Page a long playlist from memory instead of rebuilding it for
+ every page
+
+The listing cache lives in the cache database. Each page of a playlist read the whole
+listing back, parsed it and rebuilt every item, and the letter index did the same beside
+the first page. The last listing read by a caller that does not change it is now kept in
+memory for a minute, one per server and per user, and concurrent requests share one
+rebuild. An edit or refresh of the playlist drops it. A page is copied before it is
+handed out, so callers still own their items; whole-listing reads are unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
+---
+ .../controllers/music/listing_cache.py        | 68 +++++++++++++++++-
+ .../controllers/music/media/playlists.py      | 51 ++++++++++++-
+ tests/controllers/music/test_listing_cache.py | 71 +++++++++++++++++++
+ 3 files changed, 184 insertions(+), 6 deletions(-)
+
+diff --git a/music_assistant/controllers/music/listing_cache.py b/music_assistant/controllers/music/listing_cache.py
+index fbfb1b8..122b002 100644
+--- a/music_assistant/controllers/music/listing_cache.py
++++ b/music_assistant/controllers/music/listing_cache.py
+@@ -11,13 +11,15 @@ from __future__ import annotations
+ 
+ import asyncio
+ from collections.abc import Awaitable, Callable, Sequence
+-from dataclasses import dataclass
+-from typing import TYPE_CHECKING, Any, cast
++from dataclasses import dataclass, field
++from typing import TYPE_CHECKING, Any, Final, cast
++from weakref import WeakKeyDictionary
+ 
+ from music_assistant_models.enums import ListingType
+ from music_assistant_models.helpers import create_uri
+ from music_assistant_models.media_items import MediaItem
+ 
++from music_assistant.controllers.cache.constants import BYPASS_CACHE
+ from music_assistant.controllers.music.constants import (
+     CACHE_CATEGORY_LISTINGS,
+     LISTING_CACHE_EXPIRATION,
+@@ -45,6 +47,37 @@ _extensions: dict[str, asyncio.Future[None]] = {}
+ _PAGED_LISTINGS: frozenset[ListingType] = frozenset({ListingType.ARTIST_ALBUMS})
+ 
+ 
++# how long the last listing rebuilt for reading is kept in memory; paging through a long
++# playlist would otherwise rebuild the whole of it from the cache store for every page
++SHARED_LISTING_SECONDS: Final[float] = 60
++
++
++@dataclass(eq=False)
++class _SharedListing:
++    """The listing last rebuilt for callers that only read it, one per server."""
++
++    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
++    # what the items are for: the entry, the generation of its container and the user
++    key: tuple[str, int, str | None] | None = None
++    items: list[Any] | None = None
++    release: asyncio.TimerHandle | None = None
++
++    def keep(self, key: tuple[str, int, str | None], items: list[Any]) -> None:
++        """Keep a listing for a while, in place of the one kept before."""
++        self.drop()
++        self.key, self.items = key, items
++        self.release = asyncio.get_running_loop().call_later(SHARED_LISTING_SECONDS, self.drop)
++
++    def drop(self) -> None:
++        """Let go of the listing."""
++        if self.release is not None:
++            self.release.cancel()
++        self.key = self.items = self.release = None
++
++
++_shared_listings: WeakKeyDictionary[MusicAssistant, _SharedListing] = WeakKeyDictionary()
++
++
+ @dataclass(slots=True)
+ class Listing[ItemT: MediaItem]:
+     """
+@@ -70,6 +103,7 @@ async def cached_listing[ItemT: MediaItem](
+     item_type: Any,
+     narrowed_to: Sequence[str] | None = None,
+     expiration: int = LISTING_CACHE_EXPIRATION,
++    read_only: bool = False,
+ ) -> list[ItemT]:
+     """
+     Return a container's listing, assembled once and served from the cache for a while.
+@@ -89,10 +123,13 @@ async def cached_listing[ItemT: MediaItem](
+     :param narrowed_to: The provider instances the calling user's music sources narrow
+         the assembly to, when they do.
+     :param expiration: How many seconds the assembled listing is served from the cache.
++    :param read_only: The caller changes neither the list nor its items, so it may share
++        them with other requests of the same user.
+     """
+     key = _key(listing, narrowed_to)
+     entry = f"{uri}|{key}"
+-    while (items := await _read(mass, uri, key, item_type)) is None:
++    read = _read_shared if read_only else _read
++    while (items := await read(mass, uri, key, item_type)) is None:
+         if (fill := _fills.get(entry)) is None:
+             assembled = await _assemble(
+                 mass, entry, uri, key, assemble, expiration, paged=listing in _PAGED_LISTINGS
+@@ -209,6 +246,29 @@ async def _read(mass: MusicAssistant, uri: str, key: str, item_type: Any) -> lis
+     return await _with_favorites(mass, items)
+ 
+ 
++async def _read_shared(
++    mass: MusicAssistant, uri: str, key: str, item_type: Any
++) -> list[Any] | None:
++    """Return a cached listing as _read does, from memory when the last one read is the same."""
++    if BYPASS_CACHE.get():
++        return None
++    shared = _shared_listings.setdefault(mass, _SharedListing())
++    user = get_current_user()
++    # one rebuild at a time: a page and the letter index of a playlist are asked for together
++    async with shared.lock:
++        wanted = (f"{uri}|{key}", _generations.get(uri, 0), user.user_id if user else None)
++        if shared.items is not None and shared.key == wanted:
++            items = shared.items
++        else:
++            # the one kept so far goes first, so two long listings are never held at once
++            shared.drop()
++            if (rebuilt := await _read(mass, uri, key, item_type)) is None:
++                return None
++            shared.keep(wanted, rebuilt)
++            return rebuilt
++    return await _with_favorites(mass, items)
++
++
+ async def _with_favorites(mass: MusicAssistant, items: list[Any]) -> list[Any]:
+     """Return the items, the media items among them carrying the calling user's favorites."""
+     # a browse folder also lists folders and item mappings, which carry no favorite state
+@@ -276,6 +336,8 @@ async def _keep(
+     paged: bool,
+ ) -> None:
+     """Keep a listing's items and, for a paged listing, where its source continues it."""
++    if (shared := _shared_listings.get(mass)) and shared.key and shared.key[0] == f"{uri}|{key}":
++        shared.drop()
+     # the items are serialized off the event loop, as the cache does for provider results
+     await mass.cache.set(
+         key,
+diff --git a/music_assistant/controllers/music/media/playlists.py b/music_assistant/controllers/music/media/playlists.py
+index 7e103c1..1db3d26 100644
+--- a/music_assistant/controllers/music/media/playlists.py
++++ b/music_assistant/controllers/music/media/playlists.py
+@@ -6,6 +6,7 @@ import asyncio
+ from bisect import bisect_right
+ from collections.abc import AsyncGenerator, Iterator, Sequence
+ from contextlib import contextmanager, nullcontext
++from copy import deepcopy
+ from dataclasses import dataclass
+ from functools import partial
+ from itertools import batched
+@@ -55,7 +56,9 @@ from music_assistant.constants import (
+ from music_assistant.controllers.music.constants import CACHE_CATEGORY_SEARCH_RESULTS
+ from music_assistant.controllers.music.favorites import with_user_favorites
+ from music_assistant.controllers.music.listing import (
+-    apply_listing, playlist_letter_offsets, resolve_listing_sort,
++    apply_listing,
++    playlist_letter_offsets,
++    resolve_listing_sort,
+ )
+ from music_assistant.controllers.music.listing_cache import (
+     Listing,
+@@ -290,6 +293,47 @@ class PlaylistController(MediaControllerBase[Playlist]):
+         :param random_seed: Keep random ordering stable across pages with the same seed.
+         :raises InvalidDataError: When the sort field is not offered for playlist tracks.
+         """
++        items = await self._listed_tracks(
++            item_id,
++            provider_instance_id_or_domain,
++            force_refresh=force_refresh,
++            allow_dynamic_tracks=allow_dynamic_tracks,
++            strict_provider_instance=strict_provider_instance,
++            favorite=favorite,
++            search=search,
++            sort_field=sort_field,
++            sort_direction=sort_direction,
++            limit=limit,
++            offset=offset,
++            random_seed=random_seed,
++            read_only=bool(limit),
++        )
++        # a page comes from the listing other requests read too; the caller gets its own items
++        return deepcopy(items) if limit else items
++
++    async def _listed_tracks(  # noqa: PLR0913
++        self,
++        item_id: str,
++        provider_instance_id_or_domain: str,
++        *,
++        force_refresh: bool = False,
++        allow_dynamic_tracks: bool = False,
++        strict_provider_instance: bool = False,
++        favorite: bool | None = None,
++        search: str | None = None,
++        sort_field: SortField | None = None,
++        sort_direction: SortDirection | None = None,
++        limit: int | None = 500,
++        offset: int = 0,
++        random_seed: int | None = None,
++        read_only: bool = False,
++    ) -> list[PlaylistPlayableItem]:
++        """
++        Return the items of a playlist as tracks() does.
++
++        :param read_only: The caller does not change the items, which it then may share with
++            other requests.
++        """
+         # an unsupported sort is rejected before the playlist is fetched
+         sort_field, sort_direction = resolve_listing_sort(
+             ListingType.PLAYLIST_TRACKS, sort_field, sort_direction
+@@ -332,6 +376,7 @@ class PlaylistController(MediaControllerBase[Playlist]):
+                         library_item,
+                     ),
+                     item_type=PlaylistPlayableItem,
++                    read_only=read_only,
+                 )
+         if favorite is not None:
+             items = [item for item in items if item.favorite is favorite]
+@@ -359,9 +404,9 @@ class PlaylistController(MediaControllerBase[Playlist]):
+             SortField.NAME, SortField.SORT_NAME, SortField.ARTIST_NAME, SortField.ALBUM_NAME
+         ):
+             return []
+-        items = await self.tracks(
++        items = await self._listed_tracks(
+             item_id, provider_instance_id_or_domain,
+-            sort_field=sort_field, sort_direction=sort_direction, limit=0,
++            sort_field=sort_field, sort_direction=sort_direction, limit=0, read_only=True,
+         )
+         return playlist_letter_offsets(items, sort_field)
+ 
+diff --git a/tests/controllers/music/test_listing_cache.py b/tests/controllers/music/test_listing_cache.py
+index dbfc001..d3f8d4c 100644
+--- a/tests/controllers/music/test_listing_cache.py
++++ b/tests/controllers/music/test_listing_cache.py
+@@ -19,6 +19,7 @@ from music_assistant_models.media_items import (
+     Track,
+ )
+ 
++from music_assistant.controllers.music import listing_cache
+ from music_assistant.controllers.music.listing_cache import (
+     Listing,
+     cached_listing,
+@@ -341,3 +342,73 @@ async def test_favorite_state_follows_the_calling_user(mass: MusicAssistant) ->
+     ):
+         assert [track.favorite for track in await _album_tracks(mass, uri, assemble)] == [True]
+     assemble.assert_awaited_once()
++
++
++async def _paged_tracks(mass: MusicAssistant, uri: str, assemble: AsyncMock) -> list[Track]:
++    return await cached_listing(
++        mass, ListingType.PLAYLIST_TRACKS, uri, assemble, item_type=Track, read_only=True
++    )
++
++
++async def test_read_only_requests_share_one_rebuild(mass: MusicAssistant) -> None:
++    """Paging a long playlist rebuilds it from the cache once, also for concurrent requests."""
++    assemble = AsyncMock(return_value=Listing([create_track("spotify_1", "t1")]))
++    uri = create_uri(MediaType.PLAYLIST, "spotify_1", "paged")
++    await _paged_tracks(mass, uri, assemble)
++
++    with patch.object(listing_cache, "_rebuild", wraps=listing_cache._rebuild) as rebuild:
++        first, second = await asyncio.gather(
++            _paged_tracks(mass, uri, assemble), _paged_tracks(mass, uri, assemble)
++        )
++        third = await _paged_tracks(mass, uri, assemble)
++        assert rebuild.call_count == 1
++        # a caller that may change the items still gets its own
++        own = await cached_listing(
++            mass, ListingType.PLAYLIST_TRACKS, uri, assemble, item_type=Track
++        )
++    assert first[0] is second[0] is third[0]
++    assert own[0] is not first[0]
++    assemble.assert_awaited_once()
++
++
++async def test_a_shared_listing_does_not_outlive_an_edit_or_refresh(mass: MusicAssistant) -> None:
++    """An edit and a refresh both show on the next page."""
++    uri = create_uri(MediaType.PLAYLIST, "spotify_1", "edited_while_paged")
++    assemble = AsyncMock(return_value=Listing([create_track("spotify_1", "t1")]))
++    for _ in range(2):
++        await _paged_tracks(mass, uri, assemble)
++
++    assemble.return_value = Listing([create_track("spotify_1", "t2")])
++    await invalidate_listings(
++        mass,
++        ItemMapping(
++            media_type=MediaType.PLAYLIST,
++            item_id="edited_while_paged",
++            provider="spotify_1",
++            name="Edited",
++        ),
++    )
++    for _ in range(2):
++        assert [x.item_id for x in await _paged_tracks(mass, uri, assemble)] == ["t2"]
++
++    assemble.return_value = Listing([create_track("spotify_1", "t3")])
++    async with mass.cache.handle_refresh(True):
++        assert [x.item_id for x in await _paged_tracks(mass, uri, assemble)] == ["t3"]
++    assert [x.item_id for x in await _paged_tracks(mass, uri, assemble)] == ["t3"]
++
++
++async def test_a_shared_listing_is_kept_per_user_and_released(mass: MusicAssistant) -> None:
++    """Users never share favorite states, only the last listing is kept, and only for a while."""
++    uri = create_uri(MediaType.PLAYLIST, "spotify_1", "per_user")
++    assemble = AsyncMock(return_value=Listing([create_track("spotify_1", "t1")]))
++    await _paged_tracks(mass, uri, assemble)
++    module = "music_assistant.controllers.music.listing_cache"
++    with patch(f"{module}.SHARED_LISTING_SECONDS", 0.05):
++        with patch(f"{module}.get_current_user", return_value=USER_A):
++            as_a = await _paged_tracks(mass, uri, assemble)
++        with patch(f"{module}.get_current_user", return_value=USER_B):
++            as_b = await _paged_tracks(mass, uri, assemble)
++        assert as_a[0] is not as_b[0]
++        assert listing_cache._shared_listings[mass].items is not None
++        await asyncio.sleep(0.1)
++    assert listing_cache._shared_listings[mass].items is None
+-- 
+2.43.0
+
