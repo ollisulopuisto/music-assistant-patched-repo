@@ -8,6 +8,9 @@ which the build writes.
 
 ## [Unreleased]
 
+- Paging a long playlist no longer rebuilds the whole playlist for every page (server 0127). Upstream's listing cache is on disk, so each page of 50 read, parsed and rebuilt all items, and the letter strip did it once more beside the first page. The last listing is now kept in memory for a minute (about 18 MB for 5000 tracks). Measured with 5000 tracks, 40 pages plus the letter strip: 11.4 s to 1.1 s of CPU, memory peak +160 to +88 MB, longest server stall 130-160 to 60 ms. Not tried on a device.
+- Dropped server 0125 (a provider's new cover replaces its old one): upstream 2.11.1 does this itself, and our patch had started to put the server's cover behind other artwork, failing upstream's own `test_album_with_new_id_shows_the_new_cover`.
+
 - Surround PCM buffers now follow the host's buffer preset (server 0126): 64, 128 or 256 MiB, the budget upstream already sets for DSD. They had a flat 256 MiB cap whatever the host, held once for the playing track and again for the preloaded next one. A 96 kHz/24-bit 5.1 buffer drops from 99 to 64 MiB on the smallest preset and from 256 to 128 MiB on the middle one; a 44.1 kHz DTS-CD already fitted the smallest (about 61 MiB). Stereo is unchanged. Found while tracing the add-on being OOM-killed on a 3.3 GB host during 5.1 playback; it lowers the peak but is not shown to be the cause. Not tried on a device.
 
 - Upstream 2.10.7: `0011-now-playing-details.patch` re-based on `music_assistant/controllers/player_queues/controller.py` where upstream refactored media item handling into `if media_item := queue_item.media_item:` and added podcast/album handling; all server and frontend patches apply cleanly.
