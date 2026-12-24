@@ -21,12 +21,12 @@ MarkdownText, which sanitises the markup podcast feeds carry and sends its links
 to a new tab.
 
 diff --git a/src/components/ListviewItem.vue b/src/components/ListviewItem.vue
-index 949e2f1be33214b14923e0a7d94847196f7c74cb..cb321162d82f1e812cc4d0fd7b9ef1228a892362 100644
+index 625c7f7..8412562 100644
 --- a/src/components/ListviewItem.vue
 +++ b/src/components/ListviewItem.vue
-@@ -223,15 +223,23 @@
-       <div v-else-if="item.media_type == MediaType.COLLECTION">
-         {{ $t("collection") }}
+@@ -227,15 +227,23 @@
+       <div v-else-if="liveSourceSubtitle" class="ma-line-clamp-1">
+         {{ liveSourceSubtitle }}
        </div>
 -      <!-- description -->
 +      <!-- description: for a podcast episode this is its show notes, which say
@@ -51,7 +51,7 @@ index 949e2f1be33214b14923e0a7d94847196f7c74cb..cb321162d82f1e812cc4d0fd7b9ef122
        </div>
        <!-- media type label -->
        <div v-else-if="!('provider_mappings' in item)">
-@@ -355,6 +363,7 @@ import {
+@@ -360,6 +368,7 @@ import {
    formatDuration,
    getArtistsString,
    getAuthorsNarratorsArray,
@@ -60,7 +60,7 @@ index 949e2f1be33214b14923e0a7d94847196f7c74cb..cb321162d82f1e812cc4d0fd7b9ef122
  } from "@/helpers/utils";
  import {
 diff --git a/src/helpers/utils.ts b/src/helpers/utils.ts
-index 5c091edba93dc9fd00b457b030146836fa0be3dd..f6b66f79f4430c2b2d9d5c8d2ec2a18e7e9aee9a 100644
+index 5c091ed..f6b66f7 100644
 --- a/src/helpers/utils.ts
 +++ b/src/helpers/utils.ts
 @@ -723,6 +723,34 @@ const renderMarkdown = function (text: string, config: PurifyConfig): string {
@@ -99,7 +99,7 @@ index 5c091edba93dc9fd00b457b030146836fa0be3dd..f6b66f79f4430c2b2d9d5c8d2ec2a18e
   * Copy text to the clipboard.
   *
 diff --git a/src/layouts/default/PlayerOSD/PlayerFullscreen.vue b/src/layouts/default/PlayerOSD/PlayerFullscreen.vue
-index 748195a045005088a01c39900c6038a900fccd3e..b6884bacd9fd1a3db335cf962de485457d05ee2f 100644
+index 748195a..b6884ba 100644
 --- a/src/layouts/default/PlayerOSD/PlayerFullscreen.vue
 +++ b/src/layouts/default/PlayerOSD/PlayerFullscreen.vue
 @@ -50,6 +50,9 @@
@@ -230,7 +230,7 @@ index 748195a045005088a01c39900c6038a900fccd3e..b6884bacd9fd1a3db335cf962de48545
 +}
  </style>
 diff --git a/src/layouts/default/PlayerOSD/PlayerFullscreenHeaderControls.vue b/src/layouts/default/PlayerOSD/PlayerFullscreenHeaderControls.vue
-index 1595aec17a2bbe318bc3a6b8f53c2d218d7154ab..a81af24a710be57989463a78ef58ebf9f9bbf7ce 100644
+index 6ab61df..832d7a0 100644
 --- a/src/layouts/default/PlayerOSD/PlayerFullscreenHeaderControls.vue
 +++ b/src/layouts/default/PlayerOSD/PlayerFullscreenHeaderControls.vue
 @@ -107,6 +107,27 @@
@@ -262,7 +262,7 @@ index 1595aec17a2bbe318bc3a6b8f53c2d218d7154ab..a81af24a710be57989463a78ef58ebf9
           dynamic mode is active or for infinite streams (autoplay is moot there). -->
      <UnavailableControlButton
 @@ -264,17 +285,20 @@ import {
- import { MediaType, PlayerType } from "@/plugins/api/interfaces";
+ import { MediaType, PlaybackState, PlayerType } from "@/plugins/api/interfaces";
  import { $t } from "@/plugins/i18n";
  import { store } from "@/plugins/store";
 -import { AudioLines, Captions, Link2, MicVocal, Unlink2 } from "@lucide/vue";
@@ -284,7 +284,7 @@ index 1595aec17a2bbe318bc3a6b8f53c2d218d7154ab..a81af24a710be57989463a78ef58ebf9
  }>();
  
 diff --git a/src/layouts/default/PlayerOSD/useFullscreenQueue.ts b/src/layouts/default/PlayerOSD/useFullscreenQueue.ts
-index c348c484c019cb6f1b92f4d729d649b2507ed926..3eb622265e5ded199f57adb9349a22e38bdc8c01 100644
+index c348c48..3eb6222 100644
 --- a/src/layouts/default/PlayerOSD/useFullscreenQueue.ts
 +++ b/src/layouts/default/PlayerOSD/useFullscreenQueue.ts
 @@ -43,7 +43,7 @@ import { useDisplay } from "vuetify";
@@ -326,7 +326,7 @@ index c348c484c019cb6f1b92f4d729d649b2507ed926..3eb622265e5ded199f57adb9349a22e3
          followCurrent.value = true;
          nextTick(() => requestAnimationFrame(() => focusCurrent("auto")));
 diff --git a/src/translations/en.json b/src/translations/en.json
-index 9f37a95d209dc2f6f8d8fc90d42aafb7f00be160..2bf6b198869db5ae21325c83a5143e758a9d9dc4 100644
+index 5fcff84..01d32b2 100644
 --- a/src/translations/en.json
 +++ b/src/translations/en.json
 @@ -3525,6 +3525,8 @@
@@ -348,7 +348,7 @@ index 9f37a95d209dc2f6f8d8fc90d42aafb7f00be160..2bf6b198869db5ae21325c83a5143e75
      "show_audio_chain_details": "Show audio pipeline details",
      "all_genres": "All {count} genres",
 diff --git a/tests/helpers/markdown.test.ts b/tests/helpers/markdown.test.ts
-index 3f3740badcee5d74a25488992ff8d519bd6504b3..b2518e1dede6abcf9155136d748d707f3aa26fbd 100644
+index 3f3740b..b2518e1 100644
 --- a/tests/helpers/markdown.test.ts
 +++ b/tests/helpers/markdown.test.ts
 @@ -8,8 +8,10 @@
@@ -401,7 +401,7 @@ index 3f3740badcee5d74a25488992ff8d519bd6504b3..b2518e1dede6abcf9155136d748d707f
 +  });
 +});
 diff --git a/tests/layouts/PlayerFullscreen.test.ts b/tests/layouts/PlayerFullscreen.test.ts
-index 16ba359ac335e2e1786f437f52ee6e3e2ccce62c..1de91a1943a4543d244f21532038dedb324d2d03 100644
+index 16ba359..1de91a1 100644
 --- a/tests/layouts/PlayerFullscreen.test.ts
 +++ b/tests/layouts/PlayerFullscreen.test.ts
 @@ -221,7 +221,7 @@ interface TestStore {
