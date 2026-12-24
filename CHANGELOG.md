@@ -8,6 +8,8 @@ which the build writes.
 
 ## [Unreleased]
 
+- Paging a long podcast no longer rebuilds all its episodes for every page (server 0128, on top of 0127). Measured over 20 pages: 1000 episodes 0.99 s to 0.17 s, 3000 episodes 3.15 s to 0.53 s; no real difference for short podcasts, and the memory peak drops only a little. Listening progress is filled in on copies, so it never sticks to the shared list. Not tried on a device.
+
 - Paging a long playlist no longer rebuilds the whole playlist for every page (server 0127). Upstream's listing cache is on disk, so each page of 50 read, parsed and rebuilt all items, and the letter strip did it once more beside the first page. The last listing is now kept in memory for a minute (about 18 MB for 5000 tracks). Measured with 5000 tracks, 40 pages plus the letter strip: 11.4 s to 1.1 s of CPU, memory peak +160 to +88 MB, longest server stall 130-160 to 60 ms. Not tried on a device.
 - Dropped server 0125 (a provider's new cover replaces its old one): upstream 2.11.1 does this itself, and our patch had started to put the server's cover behind other artwork, failing upstream's own `test_album_with_new_id_shows_the_new_cover`.
 
