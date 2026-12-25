@@ -189,7 +189,7 @@ told otherwise; the branches above were granted explicitly.
 
 ## 6. Unfinished work outside the A–Z feature
 
-### The second Home Assistant box ("mökki", `192.168.10.245`)
+### The second Home Assistant box (`<second-ha-host>`)
 
 The library was migrated from the official add-on to Music Assistant+ by copying
 `/mnt/data/supervisor/apps/data/d5369777_music_assistant` →
@@ -202,7 +202,7 @@ The library was migrated from the official add-on to Music Assistant+ by copying
    that file is the *only* thing missing from an otherwise-complete migration.
 2. Turn the SSH add-on's protection mode back **on**.
 3. Start Music Assistant+ and watch the first-start log.
-4. Point the HA `music_assistant` integration at `http://192.168.10.245:8095`.
+4. Point the HA `music_assistant` integration at `http://<second-ha-host>:8095`.
 5. Re-run the Spotify setup — the migrated refresh token was issued against upstream's
    client id and will not validate against a different one. Soloist pairing is per-box.
    Note Spotify's one-stream-per-account limit: `max_concurrent_streams` returns 1 on the

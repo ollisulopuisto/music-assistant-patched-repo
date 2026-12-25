@@ -1,7 +1,61 @@
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 15:00:00 +0000
+Subject: [PATCH] Show the Pocket Casts Up Next queue as a podcast in the library
 
+The queue changes on the phone at any moment, so its episodes are read from Pocket Casts on
+every visit: a provider can name podcasts whose listing must not come from the listing cache,
+which would show the queue as it was hours ago.
+---
 
+diff --git a/music_assistant/controllers/music/media/podcasts.py b/music_assistant/controllers/music/media/podcasts.py
+index 9278869..26e6a7f 100644
+--- a/music_assistant/controllers/music/media/podcasts.py
++++ b/music_assistant/controllers/music/media/podcasts.py
+@@ -234,15 +234,18 @@ class PodcastsController(MediaControllerBase[Podcast]):
+         if not isinstance(provider, MusicProvider):
+             return []
+         try:
+-            # a refresh assembles the listing anew and replaces the cached one
+-            async with self.mass.cache.handle_refresh(True) if force_refresh else nullcontext():
+-                episodes = await cached_listing(
+-                    self.mass,
+-                    ListingType.PODCAST_EPISODES,
+-                    create_uri(MediaType.PODCAST, provider.instance_id, item_id),
+-                    lambda: self._list_provider_podcast(item_id, provider),
+-                    item_type=PodcastEpisode,
+-                )
++            if item_id in provider.live_podcast_ids:
++                episodes = (await self._list_provider_podcast(item_id, provider)).items
++            else:
++                # a refresh assembles the listing anew and replaces the cached one
++                async with self.mass.cache.handle_refresh(True) if force_refresh else nullcontext():
++                    episodes = await cached_listing(
++                        self.mass,
++                        ListingType.PODCAST_EPISODES,
++                        create_uri(MediaType.PODCAST, provider.instance_id, item_id),
++                        lambda: self._list_provider_podcast(item_id, provider),
++                        item_type=PodcastEpisode,
++                    )
+         except MediaNotFoundError:
+             await self._mark_source_available(library_podcast, provider.instance_id, item_id, False)
+             raise
+diff --git a/music_assistant/models/music_provider.py b/music_assistant/models/music_provider.py
+index fdddbb0..8087707 100644
+--- a/music_assistant/models/music_provider.py
++++ b/music_assistant/models/music_provider.py
+@@ -412,6 +412,10 @@ class MusicProvider(MediaCatalogMixin, RecommendationsMixin, AudioStreamMixin, P
+     # providers that dedupe entries server-side must override this to False
+     playlist_duplicates_supported = True
+ 
++    # podcasts on this provider that are a queue rather than a feed: their episodes change as
++    # the user listens, so a listing of them is never served from the cache
++    live_podcast_ids: frozenset[str] = frozenset()
++
+     def __init__(
+         self,
+         mass: MusicAssistant,
 diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
-index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964b4880b0f 100644
+index ac36811..e5f7aa7 100644
 --- a/music_assistant/providers/pocketcasts/__init__.py
 +++ b/music_assistant/providers/pocketcasts/__init__.py
 @@ -67,7 +67,15 @@ if TYPE_CHECKING:
@@ -21,7 +75,16 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
  
  SUPPORTED_FEATURES = {
      ProviderFeature.LIBRARY_PODCASTS,
-@@ -202,7 +210,8 @@ class PocketCastsProvider(MusicProvider):
+@@ -182,6 +190,8 @@ async def setup(
+ class PocketCastsProvider(MusicProvider):
+     """Provider for Pocket Casts podcast service."""
+ 
++    live_podcast_ids = frozenset({UP_NEXT_PODCAST_ID})
++
+     _client: PocketCastsClient
+     # episode uuids already mirrored to Pocket Casts Up Next/history this session, keyed as a
+     # set since multi-room playback can have several episodes in progress on one instance
+@@ -202,7 +212,8 @@ class PocketCastsProvider(MusicProvider):
          await self._client.login(str(email), str(password))
  
      async def get_library_podcasts(self) -> AsyncGenerator[Podcast]:
@@ -31,7 +94,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          for podcast_data in await self._client.get_subscribed_podcasts():
              yield self._convert_podcast(podcast_data)
  
-@@ -212,6 +221,10 @@ class PocketCastsProvider(MusicProvider):
+@@ -212,6 +223,10 @@ class PocketCastsProvider(MusicProvider):
  
          :param item: The media item to add to the library.
          """
@@ -42,7 +105,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          if not isinstance(item, Podcast):
              return await super().library_add(item)
          await self._client.subscribe_podcast(item.item_id)
-@@ -224,6 +237,9 @@ class PocketCastsProvider(MusicProvider):
+@@ -224,6 +239,9 @@ class PocketCastsProvider(MusicProvider):
          :param prov_item_id: The provider item ID to remove from the library.
          :param media_type: The media type of the item.
          """
@@ -52,7 +115,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          if media_type != MediaType.PODCAST:
              return await super().library_remove(prov_item_id, media_type)
          await self._client.unsubscribe_podcast(prov_item_id)
-@@ -236,6 +252,8 @@ class PocketCastsProvider(MusicProvider):
+@@ -236,6 +254,8 @@ class PocketCastsProvider(MusicProvider):
  
          :param prov_podcast_id: The provider podcast id.
          """
@@ -61,7 +124,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          podcast_data = await self._client.get_podcast(prov_podcast_id)
          if not podcast_data:
              raise MediaNotFoundError(
-@@ -256,6 +274,15 @@ class PocketCastsProvider(MusicProvider):
+@@ -256,6 +276,15 @@ class PocketCastsProvider(MusicProvider):
  
          :param prov_podcast_id: The provider podcast id.
          """
@@ -77,7 +140,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          # fetch episode metadata, user status and show notes in parallel
          (
              (podcast_name, episodes),
-@@ -467,6 +494,15 @@ class PocketCastsProvider(MusicProvider):
+@@ -467,6 +496,15 @@ class PocketCastsProvider(MusicProvider):
          if media_type != MediaType.PODCAST_EPISODE or not isinstance(media_item, PodcastEpisode):
              return
          podcast_uuid, episode_uuid = prov_item_id.split(":", 1)
@@ -93,7 +156,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
  
          # MA reports fully_played=True when an episode is skipped/stopped, not only when it
          # truly ends, so confirm completion against the real position before marking it played.
-@@ -705,10 +741,25 @@ class PocketCastsProvider(MusicProvider):
+@@ -705,10 +743,25 @@ class PocketCastsProvider(MusicProvider):
          # never on mere history membership. Both fields are always set so the library sync can
          # clear a stale completed/resume value (it only updates when both are non-None).
          status_data = in_progress_map.get(episode_uuid) or history_map.get(episode_uuid) or {}
@@ -120,7 +183,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          completed = status_data.get("playingStatus") == 3 or (
              duration > 0 and (played_up_to / duration) > FULLY_PLAYED_THRESHOLD
          )
-@@ -724,14 +775,22 @@ class PocketCastsProvider(MusicProvider):
+@@ -724,14 +777,22 @@ class PocketCastsProvider(MusicProvider):
          :param folder_name: Name of the special folder (up_next, new_releases, etc.)
          """
          folder_getters = {
@@ -145,7 +208,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          # (episode, podcast uuid, podcast name) per episode, the name empty when the folder
          # payload does not carry it
          resolved: list[tuple[dict[str, Any], str, str]] = []
-@@ -765,7 +824,7 @@ class PocketCastsProvider(MusicProvider):
+@@ -765,7 +826,7 @@ class PocketCastsProvider(MusicProvider):
          looked_up = await asyncio.gather(*(self._get_podcast_name(uuid) for uuid in missing))
          names = dict(zip(missing, looked_up, strict=True))
  
@@ -154,12 +217,14 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          for episode_data, podcast_uuid, podcast_name in resolved:
              if episode_item := self._convert_episode(
                  episode_data,
-@@ -773,13 +832,15 @@ class PocketCastsProvider(MusicProvider):
+@@ -773,13 +834,17 @@ class PocketCastsProvider(MusicProvider):
                  show_notes=None,
                  podcast_name=podcast_name or names.get(podcast_uuid, ""),
              ):
 +                # these endpoints carry the playback status inline, so no extra lookup is needed
-+                self._apply_playback_status(episode_item, episode_data, episode_item.duration or 0)
++                self._apply_playback_status(
++                    episode_item, episode_data, int(episode_item.duration or 0)
++                )
                  items.append(episode_item)
          return items
  
@@ -171,7 +236,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
              ("new_releases", "New Releases"),
              ("in_progress", "In Progress"),
              ("starred", "Starred"),
-@@ -802,6 +863,24 @@ class PocketCastsProvider(MusicProvider):
+@@ -802,6 +867,24 @@ class PocketCastsProvider(MusicProvider):
              for folder_id, name in folders
          ]
  
@@ -197,7 +262,7 @@ index ac3681190f66f671dba9e9245f26d1c968f06b68..3789d88971ff4c9fff79887ab6e80964
          self, podcast_uuid: str, episode_uuid: str, episode: PodcastEpisode
      ) -> None:
 diff --git a/music_assistant/providers/pocketcasts/api_client.py b/music_assistant/providers/pocketcasts/api_client.py
-index b2008f5599e302b45fb0f8e051e17fd42de81007..85c025995375fd65476ac6dee3fb4795d3169323 100644
+index b2008f5..85c0259 100644
 --- a/music_assistant/providers/pocketcasts/api_client.py
 +++ b/music_assistant/providers/pocketcasts/api_client.py
 @@ -152,12 +152,19 @@ class PocketCastsClient:
@@ -232,8 +297,60 @@ index b2008f5599e302b45fb0f8e051e17fd42de81007..85c025995375fd65476ac6dee3fb4795
          episode: dict[str, Any] = {
              "uuid": episode_uuid,
              "podcast": podcast_uuid,
+diff --git a/tests/controllers/music/test_live_podcast_listing.py b/tests/controllers/music/test_live_podcast_listing.py
+new file mode 100644
+index 0000000..020f023
+--- /dev/null
++++ b/tests/controllers/music/test_live_podcast_listing.py
+@@ -0,0 +1,46 @@
++"""Tests for listing a podcast that is a queue rather than a feed."""
++
++from __future__ import annotations
++
++from typing import Any
++from unittest.mock import AsyncMock, MagicMock, patch
++
++from music_assistant_models.enums import ProviderType
++
++from music_assistant.mass import MusicAssistant
++from music_assistant.providers.pocketcasts import UP_NEXT_PODCAST_ID, PocketCastsProvider
++
++
++def _queued(name: str) -> dict[str, Any]:
++    return {
++        "uuid": name,
++        "title": name,
++        "url": f"https://example.com/{name}.mp3",
++        "podcast": {"uuid": "p", "title": "P"},
++        "duration": 1000,
++    }
++
++
++async def test_the_listing_of_a_queue_follows_the_queue(
++    music_mass_with_cache: MusicAssistant,
++) -> None:
++    """The queue is edited in another app and by playing it, so no earlier listing is served."""
++    mass = music_mass_with_cache
++    manifest = MagicMock(domain="pocketcasts", type=ProviderType.MUSIC)
++    config = MagicMock(instance_id="pocketcasts--a")
++    config.get_value.return_value = None
++    provider = PocketCastsProvider(mass, manifest, config)
++    provider.available = True
++    provider._client = client = AsyncMock()
++    client.has_paid_plan.return_value = False
++    client.get_show_notes.return_value = {}
++
++    async def _listed() -> list[str]:
++        episodes = await mass.music.podcasts.episodes(UP_NEXT_PODCAST_ID, provider.instance_id)
++        return sorted(episode.name for episode in episodes)
++
++    with patch.object(mass, "get_provider", return_value=provider):
++        client.get_up_next_episodes.return_value = [_queued("one"), _queued("two")]
++        assert await _listed() == ["one", "two"]
++        client.get_up_next_episodes.return_value = [_queued("three"), _queued("two")]
++        assert await _listed() == ["three", "two"]
 diff --git a/tests/providers/pocketcasts/test_pocketcasts.py b/tests/providers/pocketcasts/test_pocketcasts.py
-index 96258873b7a0d246634af54692d3a2ce9416c60d..c6f269b78520e54183c4319c778438185901720d 100644
+index 9625887..c6f269b 100644
 --- a/tests/providers/pocketcasts/test_pocketcasts.py
 +++ b/tests/providers/pocketcasts/test_pocketcasts.py
 @@ -40,6 +40,8 @@ def provider(client: AsyncMock) -> PocketCastsProvider:

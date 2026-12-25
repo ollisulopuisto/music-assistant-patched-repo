@@ -28,7 +28,7 @@ also verifies rejection of non-DTS content with a `.dts` suffix. The actual
 `02_Shoot to Thrill.wav.dts` file was probed as DTS, 6 channels, 44.1 kHz, and
 the local Navidrome multichannel library was fully rescanned with the fix.
 
-The locally installed binary is `/Users/dst/Applications/navidrome-dts-patched`
+The locally installed binary is `~/Applications/navidrome-dts-patched`
 and its LaunchAgent uses that binary. The patch applies cleanly to Navidrome
 v0.64.2 (`1011457`). It has not been pushed or published; rebase it against a
 full Navidrome history before maintaining or offering it upstream.

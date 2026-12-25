@@ -240,7 +240,7 @@ mapping was uncertain.
    must first be extracted to multichannel DSF/DFF or PCM/FLAC. After extraction,
    test one six-channel track and confirm both the AVR's rate and speaker routing.
 
-On 2026-09-26, I narrowed the DSD downmix gain exception to multichannel DSD buffers explicitly. Ordinary float multichannel audio retains FFmpeg's clip-safe downmix, while multichannel DSD retains the measured direct-conversion gain in both playback and analyzer downmix paths. The full patch series through `0122` applies cleanly to a fresh pinned `2.10.4` checkout. I built a local `.14` wheel (SHA-256 `4badbd83528eba4a7e707c6c21c9bf62fc61c0546a6f612d551c043f88618af0`) and staged it in the isolated HAOS test app source. Focused Ruff checks passed with only the repository's existing `CPY001` and `ISC004` rules excluded, and Python compilation passed. The home router advertises Tailscale routes for `192.168.1.0/24` and `192.168.10.0/24`; this Mac initially did not accept subnet routes. I enabled route acceptance and SSH reached `192.168.1.202` through the router, but initially the HAOS SSH server rejected the key with `Permission denied (publickey)`. The user subsequently added the public key and restarted the HAOS SSH add-on, allowing the `.14` image to be installed.
+On 2026-09-26, I narrowed the DSD downmix gain exception to multichannel DSD buffers explicitly. Ordinary float multichannel audio retains FFmpeg's clip-safe downmix, while multichannel DSD retains the measured direct-conversion gain in both playback and analyzer downmix paths. The full patch series through `0122` applies cleanly to a fresh pinned `2.10.4` checkout. I built a local `.14` wheel (SHA-256 `4badbd83528eba4a7e707c6c21c9bf62fc61c0546a6f612d551c043f88618af0`) and staged it in the isolated HAOS test app source. Focused Ruff checks passed with only the repository's existing `CPY001` and `ISC004` rules excluded, and Python compilation passed. The home router advertises Tailscale routes for `<home-lan>` and `<second-lan>`; this Mac initially did not accept subnet routes. I enabled route acceptance and SSH reached `<ha-host>` through the router, but initially the HAOS SSH server rejected the key with `Permission denied (publickey)`. The user subsequently added the public key and restarted the HAOS SSH add-on, allowing the `.14` image to be installed.
 
 After the user added this Mac's public key to the HAOS SSH add-on and restarted it, SSH access worked over the accepted Tailscale subnet route. I copied the `.14` wheel and updated local-app build files to `/addons/haos-ma-multichannel-test/`, then ran `ha apps rebuild local_ma_multichannel_test`. HAOS reports the test app started and HTTP `18095` returns 200. The actual image `local/aarch64-addon-ma_multichannel_test:0.1.2` contains server package `2.10.4+upnext.14`; its embedded aarch64 DSD conversion check reports gain `1.000000001`, correlation `0.999999999999`, maximum difference 1 LSB, and 98.59% exact samples. The local manifest is now `0.1.3`, but Supervisor still reports `0.1.2`; this metadata mismatch does not change the verified wheel installed in the image. The HDMI MPD app remains stopped, and no audio has played through MA.
 
@@ -261,8 +261,8 @@ real 96 kHz test file was indexed shortly after midnight on 2026-09-27. This pro
 the native MPD path has processed multichannel/high-resolution items, but the log
 does not establish the physical speaker mapping or confirm that Music Assistant
 served those tracks to MPD. A read-only TCP check on 2026-09-27 received the live
-greeting `OK MPD 0.24.0` from `192.168.1.222:6600`. At the same time, the isolated
-MA endpoint `192.168.1.202:18095` returned `No route to host`, so the MA test server
+greeting `OK MPD 0.24.0` from `<mac>:6600`. At the same time, the isolated
+MA endpoint `<ha-host>:18095` returned `No route to host`, so the MA test server
 was not reachable from this Mac during the check.
 
 The MA+ build workflow now includes a focused config regression test: MPD must
@@ -281,7 +281,7 @@ then passed on the assembled tree. The live MA+ endpoint still reports `.11`; th
 published repo is at `.12`, so hardware playback through patched MA remains pending
 the update of that running add-on.
 
-The alternate HA/MA host at `192.168.10.245:8095` is reachable and its public
+The alternate HA/MA host at `<second-ha-host>:8095` is reachable and its public
 `/info` endpoint reports `2.10.4+upnext.11`. Fetching the public repository's
 current `main` shows `2.10.4-upnext.12`; that published tree contains patches
 `0120`–`0122`, while the additional test-only patch `0123` remains local. Therefore

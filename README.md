@@ -18,7 +18,7 @@ https://github.com/ollisulopuisto/music-assistant-patched-repo
 
 ## What is patched
 
-The patch stacks currently target Music Assistant server 2.11.1 and its pinned frontend 2.17.405.post1. Playlist paging and its server cache now come from upstream. This fork still adds numbered jumps in playlist order and letter jumps when sorting by name, artist or album.
+The patches target the newest stable Music Assistant server and the frontend it pins; `version` in `music-assistant-upnext-test/config.yaml` says which one is published. Playlist paging and its server cache now come from upstream. This fork still adds numbered jumps in playlist order and letter jumps when sorting by name, artist or album.
 
 | Patch | What it does |
 | --- | --- |
@@ -26,20 +26,40 @@ The patch stacks currently target Music Assistant server 2.11.1 and its pinned f
 | `patches/server/0002-status-refetch.patch` | Uses upstream’s shared listing cache while reading the live resume point when playback starts |
 | `patches/server/0003-show-notes.patch` | Gives episodes in the mixed browse folders their show notes |
 | `patches/server/0004-library-first-letter-jump.patch` | Extends upstream’s letter offsets to audiobooks, genres, playlists, podcasts and radio |
-| `patches/server/0005-recommendations-layout.patch` | Lets a `recommendations_layout.json` in the data directory drop duplicate Discover rows (a Subsonic server's and the library's own), hide rows and put others first |
+| `patches/server/0005-recommendations-layout.patch` | Lets a `recommendations_layout.json` in the data directory hide Discover rows, put others first and, if asked, drop the ones the library offers itself |
 | `patches/server/0007-loudness-analysis-can-be-disabled.patch` | Lets the builtin Loudness Analysis provider be disabled in Settings > Audio analysis (it was locked on). Disabling it stops the nightly scan and the pass during playback, at the cost of volume normalisation |
 | `patches/server/0008-playlists-first-letter-test.patch` | Test only: pins that a first-letter jump filters the library playlists |
+| `patches/server/0010-soloist-capture-silence-log.patch` | Logs what the Spotify Soloist capture was doing when it goes quiet for more than 5 s. Its test for the stall limits fails on purpose, and the build leaves that one test out |
+| `patches/server/0011-now-playing-details.patch` | Sends the stream format and the artist image with the now-playing media, for the dashboard |
+| `patches/server/0012-playlist-jump-by-artist-album.patch` | Letter jumps in a playlist sorted by artist or album |
+| `patches/server/0013-dashboard-idle-close.patch` | Closes a now-playing dashboard on a Cast device once playback has been idle for a set time (30 minutes, 0 keeps it open) |
+| `patches/server/0014-sleep-timer-boundaries.patch` | Lets the sleep timer stop at the end of a track, an album or a chapter |
+| `patches/server/0017-dashboard-watch-shown-player.patch` | Times the idle close by the player the dashboard shows as well as the Cast device's own playback |
 | `patches/server/0100-install-patched-frontend.patch` | Installs the locally built frontend wheel over the one upstream pins |
 | `patches/server/0110-app-vars-from-data-dir.patch` | Reads private app credentials from the add-on data directory |
 | `patches/server/0120-dsd-multichannel-pcm.patch` | Preserves multichannel PCM for capable players, standardizes six-channel PCM as 5.1(side), retains stereo output, and converts DSD to PCM |
 | `patches/server/0121-dff-dsd-marker.patch` | Routes DFF and DST sources through the DSD buffer sizing path |
 | `patches/server/0122-preserve-dsd-stereo-downmix.patch` | Keeps stereo downmix gain consistent when multichannel DSD passes through the shared buffer |
-| `patches/server/0130-add-hvsc-provider.patch` | Adds browsing for HVSC and playback by rendering actual `.sid` files with sidplayfp, with optional adjustable stereo widening |
+| `patches/server/0123-test-mpd-multichannel-config.patch` | Test only: MPD's high-resolution multichannel settings |
+| `patches/server/0124-arriving-format-lighter-records.patch` | Lets 0120 read the stream format from stream records that lack a decoded format |
+| `patches/server/0126-surround-buffer-preset-budget.patch` | Keeps surround PCM buffers within the host's buffer preset (64, 128 or 256 MiB) |
+| `patches/server/0127-page-playlists-from-memory.patch` | Pages a long playlist from memory instead of rebuilding all of it for every page |
+| `patches/server/0128-page-podcast-episodes-from-memory.patch` | The same for a podcast's episodes |
+| `patches/server/0130-add-hvsc-provider.patch` | Adds browsing for HVSC, and plays the actual `.sid` files while sidplayfp renders them, with optional stereo widening |
 | `patches/server/0131-install-sidplayfp.patch` | Builds the upstream sidplayfp v3 emulator with its SIDLite engine and installs it in the runtime image |
 | `patches/frontend/0001-forbid-forms.patch` | Stops provider metadata rendering form controls (a feed-supplied `<form>` was a working phishing box) |
 | `patches/frontend/0002-show-notes.patch` | Shows episode notes in the list subtitle and the fullscreen player, alongside upstream’s separate transcript control |
 | `patches/frontend/0003-alphabet-jump.patch` | Connects additional library pages to upstream’s opt-in A-Z strip |
 | `patches/frontend/0005-playlists-alphabet-jump.patch` | Shows the A-Z strip on the library playlists listing too (the server already supported it) |
+| `patches/frontend/0006-playlist-page-jump.patch` | Numbered jump strip for a long playlist in its own order |
+| `patches/frontend/0007-now-playing-details.patch` | Artist portrait, bigger artwork, stream format and lyrics on the now-playing dashboard |
+| `patches/frontend/0008-now-playing-redesign.patch` | The dashboard's full-height layout, sharp artwork and fonts |
+| `patches/frontend/0009-playlist-jump-by-artist-album.patch` | A-Z strip on a playlist sorted by artist or album |
+| `patches/frontend/0010-sleep-timer-boundaries.patch` | The sleep timer choices of server 0014, and "finish within" a time |
+| `patches/frontend/0011-dashboard-cover-lyrics-clock.patch` | Loads the dashboard cover once, and runs the lyrics clock only when there are lyrics |
+| `patches/frontend/0012-plain-text-description-cache.patch` | Keeps plain-text descriptions instead of parsing them again on every row render |
+| `patches/frontend/0014-page-jump-initialization.patch` | Sets up the numbered jump strip before its first use, with a test |
+| `patches/frontend/0015-up-next-queue-order.patch` | Opens the Pocket Casts Up Next podcast in queue order |
 
 Patches with an upstream pull request should be removed when that change is merged;
 the next build will pick it up from upstream instead.
@@ -95,14 +115,18 @@ immediately on any push that touches `patches/`.
 Daily because an upstream release fires no event here — the schedule is the only
 thing that sees one, and a run that finds nothing new exits without building.
 
-1. Resolve the newest upstream `x.y.z` release tag.
-2. Check out the frontend at the version that release pins, apply the frontend
-   patches, typecheck, build the bundle, build a wheel.
-3. Check out the server at that tag, apply the server patches, **run the Pocket
-   Casts tests against the patched tree**, build the wheel.
-4. Build and push both architectures, join them under one tag.
+1. Resolve the newest upstream `x.y.z` release tag and the frontend version it pins
+   (`scripts/upstream.py`).
+2. Apply the patches to both trees and **run every test file they add or change**
+   (`.github/workflows/test-patches.yml`), and build the frontend wheel.
+3. Build the server wheel, build and push both architectures.
+4. Join them under one tag.
 5. Write the add-on's `CHANGELOG.md` entry and bump its `config.yaml`, which is
    what makes Home Assistant offer the update.
+
+A pull request goes through the same test workflow against the same upstream release, so
+one that passes should also build after its merge. Only an upstream release in between
+can still get in the way.
 
 The changelog is what Home Assistant shows in the update dialog, so it is
 generated rather than written by hand: `scripts/changelog.py` names the upstream

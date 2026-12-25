@@ -12,12 +12,9 @@ and a page is copied before it is handed out.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
 ---
- .../controllers/music/media/podcasts.py       |  9 ++++-
- .../music/test_podcast_episodes.py            | 39 +++++++++++++++++++
- 2 files changed, 47 insertions(+), 1 deletion(-)
 
 diff --git a/music_assistant/controllers/music/media/podcasts.py b/music_assistant/controllers/music/media/podcasts.py
-index 9278869..f42827f 100644
+index 26e6a7f..82af22e 100644
 --- a/music_assistant/controllers/music/media/podcasts.py
 +++ b/music_assistant/controllers/music/media/podcasts.py
 @@ -5,6 +5,7 @@ from __future__ import annotations
@@ -28,12 +25,12 @@ index 9278869..f42827f 100644
  from datetime import UTC, datetime
  from json import loads as json_loads
  from typing import TYPE_CHECKING, Any, cast
-@@ -242,11 +243,15 @@ class PodcastsController(MediaControllerBase[Podcast]):
-                     create_uri(MediaType.PODCAST, provider.instance_id, item_id),
-                     lambda: self._list_provider_podcast(item_id, provider),
-                     item_type=PodcastEpisode,
-+                    read_only=bool(limit),
-                 )
+@@ -245,11 +246,15 @@ class PodcastsController(MediaControllerBase[Podcast]):
+                         create_uri(MediaType.PODCAST, provider.instance_id, item_id),
+                         lambda: self._list_provider_podcast(item_id, provider),
+                         item_type=PodcastEpisode,
++                        read_only=bool(limit),
+                     )
          except MediaNotFoundError:
              await self._mark_source_available(library_podcast, provider.instance_id, item_id, False)
              raise
@@ -44,7 +41,7 @@ index 9278869..f42827f 100644
          # the progress the user made, as Music Assistant recorded it, is filled in on every
          # request where it wins over what the provider reports, as it changes while listening
          await self._set_resume_positions(episodes, provider.instance_id)
-@@ -254,7 +259,7 @@ class PodcastsController(MediaControllerBase[Podcast]):
+@@ -257,7 +262,7 @@ class PodcastsController(MediaControllerBase[Podcast]):
              episodes = [x for x in episodes if bool(x.fully_played) is fully_played]
          if exclude_item_id is not None:
              episodes = [x for x in episodes if x.item_id != exclude_item_id]
@@ -53,7 +50,7 @@ index 9278869..f42827f 100644
              episodes,
              ListingType.PODCAST_EPISODES,
              search=search,
-@@ -264,6 +269,8 @@ class PodcastsController(MediaControllerBase[Podcast]):
+@@ -267,6 +272,8 @@ class PodcastsController(MediaControllerBase[Podcast]):
              offset=offset,
              random_seed=random_seed,
          )
@@ -116,6 +113,3 @@ index 75b85f9..d8ce64e 100644
 +            reset = await podcasts.episodes(PODCAST_ID, INSTANCE, limit=2)
 +    assert played[0].fully_played is True
 +    assert not reset[0].fully_played
--- 
-2.43.0
-

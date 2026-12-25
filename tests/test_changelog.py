@@ -33,6 +33,18 @@ def test_patch_title_format_patch(tmp_path):
     assert patch_title(patch_file) == "Extract this title properly"
 
 
+def test_patch_title_joins_a_wrapped_subject(tmp_path):
+    patch_file = tmp_path / "0001-wrapped.patch"
+    patch_file.write_text(
+        "Subject: [PATCH] A title that git format-patch\n"
+        " wrapped at the usual\n"
+        "\twidth\n"
+        "\n"
+        "Body\n"
+    )
+    assert patch_title(patch_file) == "A title that git format-patch wrapped at the usual width"
+
+
 def test_patch_title_non_format_patch(tmp_path):
     patch_file = tmp_path / "0002-custom.patch"
     patch_file.write_text(

@@ -1,7 +1,7 @@
 """Cast one 5.1 file to a Chromecast in several formats to see which reaches the AVR as 5.1.
 
 Untested hypotheses; see docs/chromecast-multichannel-roadmap.md.
-Requires: pip install pychromecast flask; ffmpeg on PATH.
+Requires: pip install pychromecast flask; ffmpeg on PATH; SERVER_IP set to this machine's LAN address.
 """
 
 import os
@@ -17,7 +17,7 @@ SOURCE_FILE = os.path.join(
     "..", "..", "test-media", "5.1-channel-identification.flac",
 )
 SERVER_PORT = 8088
-SERVER_IP = os.environ.get("SERVER_IP", "192.168.1.222")  # this machine's LAN IP
+SERVER_IP = os.environ["SERVER_IP"]  # this machine's LAN address, as the Chromecast sees it
 
 app = Flask(__name__)
 

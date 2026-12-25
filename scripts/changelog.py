@@ -133,7 +133,13 @@ def patch_title(path: pathlib.Path) -> str:
             if line_bytes.startswith(b"Subject:"):
                 line_str = line_bytes.decode("utf-8", errors="replace")
                 if match := _SUBJECT_RE.match(line_str):
-                    return match.group(1).strip()
+                    title = match.group(1).strip()
+                    # git format-patch wraps a long subject onto indented lines
+                    for more in file:
+                        if not more.startswith((b" ", b"\t")):
+                            break
+                        title += " " + more.decode("utf-8", errors="replace").strip()
+                    return title
             elif raw_line.startswith(b"diff --git "):
                 break
     return first_non_empty or path.stem

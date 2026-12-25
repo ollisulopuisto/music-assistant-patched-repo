@@ -6,36 +6,37 @@ Subject: [PATCH] Sleep timer menu: end of track or chapter, end of album,
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
+---
 
 diff --git a/src/helpers/sleep_timer.ts b/src/helpers/sleep_timer.ts
-index b9d36a082dbb4b98a1b2fb35a1457c1c878f6707..2065e46a64c3d2e7a74cc30ff911b39c93de93b0 100644
+index b9d36a0..958dbb0 100644
 --- a/src/helpers/sleep_timer.ts
 +++ b/src/helpers/sleep_timer.ts
 @@ -112,6 +112,22 @@ export const getSleepTimerMenuItems = (player: Player): ContextMenuItem[] => {
          selected: player.sleep_timer_mode === mode,
        });
      }
-+    menuItems.push(
-+      {
++    if (currentItem.media_item && "album" in currentItem.media_item && currentItem.media_item.album) {
++      menuItems.push({
 +        label: "sleep_timer_album_end",
 +        labelArgs: [],
 +        action: () => api.setBoundarySleepTimer(player.player_id, "album_end"),
-+      },
-+      {
-+        label: "sleep_timer_fit",
++      });
++    }
++    menuItems.push({
++      label: "sleep_timer_fit",
++      labelArgs: [],
++      subItems: SLEEP_TIMER_PRESETS.map(({ minutes }) => ({
++        label: `sleep_timer_fit_preset.${minutes}`,
 +        labelArgs: [],
-+        subItems: SLEEP_TIMER_PRESETS.map(({ minutes }) => ({
-+          label: `sleep_timer_fit_preset.${minutes}`,
-+          labelArgs: [],
-+          action: () => api.setBoundarySleepTimer(player.player_id, "fit", minutes * 60),
-+        })),
-+      },
-+    );
++        action: () => api.setBoundarySleepTimer(player.player_id, "fit", minutes * 60),
++      })),
++    });
    }
    if (sleepTimerActive(player)) {
      menuItems.push({
 diff --git a/src/plugins/api/index.ts b/src/plugins/api/index.ts
-index 3b5334c635ba03006ae0ea6ddda5339e08b0d3a3..44c12ef370f9da029afa553f129aca5b9d23272f 100644
+index 3b5334c..44c12ef 100644
 --- a/src/plugins/api/index.ts
 +++ b/src/plugins/api/index.ts
 @@ -2887,6 +2887,14 @@ export class MusicAssistantApi {
@@ -54,10 +55,10 @@ index 3b5334c635ba03006ae0ea6ddda5339e08b0d3a3..44c12ef370f9da029afa553f129aca5b
      /*
        Clear the active sleep timer for the given player.
 diff --git a/src/translations/en.json b/src/translations/en.json
-index 3c26a02cc1dae3528a112e13ac9669d5f226766e..3df2a7d8f64384fd36b9de1ce333067db8f222bb 100644
+index 205cc98..a79ed1a 100644
 --- a/src/translations/en.json
 +++ b/src/translations/en.json
-@@ -3580,6 +3580,15 @@
+@@ -3579,6 +3579,15 @@
          "60": "1 hour",
          "120": "2 hours"
      },
@@ -75,10 +76,10 @@ index 3c26a02cc1dae3528a112e13ac9669d5f226766e..3df2a7d8f64384fd36b9de1ce333067d
          "track": "End of track",
 diff --git a/tests/helpers/sleep_timer.test.ts b/tests/helpers/sleep_timer.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded759a728d
+index 0000000..7d11c91
 --- /dev/null
 +++ b/tests/helpers/sleep_timer.test.ts
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,84 @@
 +import { getSleepTimerMenuItems } from "@/helpers/sleep_timer";
 +import api from "@/plugins/api";
 +import {
@@ -98,14 +99,18 @@ index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded
 +  return { api, default: api };
 +});
 +
++const TRACK = {
++  media_type: MediaType.TRACK,
++  metadata: { chapters: [] },
++  album: { name: "Album" },
++};
++const queue = vi.hoisted(() => ({ mediaItem: {} as object }));
++
 +vi.mock("@/plugins/api/helpers", () => ({
 +  resolvePlayerQueue: () => ({
 +    ended: false,
 +    state: PlaybackState.PLAYING,
-+    current_item: {
-+      duration: 180,
-+      media_item: { media_type: MediaType.TRACK, metadata: { chapters: [] } },
-+    },
++    current_item: { duration: 180, media_item: queue.mediaItem },
 +  }),
 +}));
 +
@@ -115,7 +120,10 @@ index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded
 +  getSleepTimerMenuItems(player).find((item) => item.label === label);
 +
 +describe("sleep timer menu", () => {
-+  beforeEach(() => vi.clearAllMocks());
++  beforeEach(() => {
++    vi.clearAllMocks();
++    queue.mediaItem = TRACK;
++  });
 +
 +  it("keeps the plain countdown presets", () => {
 +    find("sleep_timer_preset.30")!.action!();
@@ -134,6 +142,16 @@ index 0000000000000000000000000000000000000000..44af42f14a01ffb2bdec0cf40fdbeded
 +  it("offers to stop at the end of the album", () => {
 +    find("sleep_timer_album_end")!.action!();
 +    expect(api.setBoundarySleepTimer).toHaveBeenCalledWith("p1", "album_end");
++  });
++
++  it.each([
++    { media_type: MediaType.PODCAST_EPISODE, metadata: {} },
++    { ...TRACK, album: null },
++  ])("does not offer the end of an album that $media_type lacks", (item) => {
++    queue.mediaItem = item;
++
++    expect(find("sleep_timer_album_end")).toBeUndefined();
++    expect(find("sleep_timer_fit")).toBeDefined();
 +  });
 +
 +  it("offers to finish the last track or chapter that ends within a time", () => {

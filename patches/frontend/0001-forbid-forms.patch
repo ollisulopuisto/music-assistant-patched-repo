@@ -7,11 +7,21 @@ DOMPurify's default allowlist keeps form elements, so a feed-supplied
 <form action=...> survived sanitisation as a working form - a phishing box
 posting wherever its author pointed it, no script needed. Descriptions are
 prose; there is no legitimate form in them to lose.
+---
 
 diff --git a/src/helpers/utils.ts b/src/helpers/utils.ts
-index cc684556a321e2488a8a18afb428b8683cfe061d..5c091edba93dc9fd00b457b030146836fa0be3dd 100644
+index cc68455..db231d9 100644
 --- a/src/helpers/utils.ts
 +++ b/src/helpers/utils.ts
+@@ -686,7 +686,7 @@ export const providerMarkdownToHtml = function (text: string): string {
+   return renderMarkdown(text, {
+     USE_PROFILES: { html: true },
+     FORBID_TAGS: ["img", "picture", "source", "video", "audio", "track"],
+-    FORBID_ATTR: ["src", "srcset", "poster", "background", "style"],
++    FORBID_ATTR: ["src", "srcset", "poster", "background"],
+   });
+ };
+ 
 @@ -699,6 +699,7 @@ const NON_TEXT_TAGS = [
    "option",
    "optgroup",
@@ -20,11 +30,21 @@ index cc684556a321e2488a8a18afb428b8683cfe061d..5c091edba93dc9fd00b457b030146836
    "style",
  ];
  
+@@ -709,6 +710,9 @@ const renderMarkdown = function (text: string, config: PurifyConfig): string {
+   return markdownPurifier.sanitize(marked(source, { breaks: true }) as string, {
+     ...config,
+     FORBID_TAGS: [...NON_TEXT_TAGS, ...(config.FORBID_TAGS ?? [])],
++    // either can lay an invisible link over the whole app: the app's own
++    // stylesheet has classes such as fixed and inset-0
++    FORBID_ATTR: ["class", "style", ...(config.FORBID_ATTR ?? [])],
+     SANITIZE_NAMED_PROPS: true,
+   });
+ };
 diff --git a/tests/helpers/markdown.test.ts b/tests/helpers/markdown.test.ts
-index 0a7d6f94d3fe458ab3bd7ed821091743ecabbeba..3f3740badcee5d74a25488992ff8d519bd6504b3 100644
+index 0a7d6f9..123b7cb 100644
 --- a/tests/helpers/markdown.test.ts
 +++ b/tests/helpers/markdown.test.ts
-@@ -139,12 +139,12 @@ describe.each([
+@@ -139,14 +139,26 @@ describe.each([
      const html = render(
        "Intro\n\n<form><input name=a><textarea>t</textarea>" +
          "<select><optgroup><option>o</option></optgroup></select>" +
@@ -38,4 +58,18 @@ index 0a7d6f94d3fe458ab3bd7ed821091743ecabbeba..3f3740badcee5d74a25488992ff8d519
 +      /<(form|input|textarea|select|optgroup|option|button|dialog)\b/,
      );
    });
++
++  // the app's own stylesheet has classes such as fixed and inset-0, so a class is
++  // enough to lay an invisible link over the whole app
++  it.each([
++    'class="fixed inset-0 z-[10001] opacity-0"',
++    'style="position:fixed;inset:0;opacity:0"',
++  ])("keeps a link from placing itself over the app with %s", (attribute) => {
++    const html = render(`<a href="https://example.com" ${attribute}>x</a>`);
++
++    expect(html).toContain('href="https://example.com"');
++    expect(html).not.toMatch(/\b(class|style)=/);
++  });
  });
+ 
+ describe("isEmbeddedImage", () => {
