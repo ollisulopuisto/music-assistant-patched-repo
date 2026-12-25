@@ -11,12 +11,14 @@ playback has been idle for a set time. The time is a Chromecast provider setting
 (minutes, default 30, 0 keeps dashboards open). Party and quiz dashboards are left alone.
 The timer counts from when playback went idle and is cancelled by anything playing.
 Tests first for the timer and for how the dashboards feed it.
+---
 
 diff --git a/music_assistant/providers/chromecast/constants.py b/music_assistant/providers/chromecast/constants.py
-index 57c4dd8846867e6d850b6cd600d912f08e1cb40f..be7e1e32828fcbc31bb39045f6d31ffb37ce358a 100644
+index 57c4dd8..6e1c4e7 100644
 --- a/music_assistant/providers/chromecast/constants.py
 +++ b/music_assistant/providers/chromecast/constants.py
-@@ -16,6 +16,10 @@ CONF_DEFER_IDLE_VOLUME = "defer_idle_volume"
+@@ -15,6 +15,10 @@ CONF_USE_MASS_APP = "use_mass_app"
+ CONF_DEFER_IDLE_VOLUME = "defer_idle_volume"
  DASHBOARD_NAMESPACE = "urn:x-cast:io.music-assistant.cast"
  
 +# provider setting: minutes of idle playback after which a now-playing dashboard is closed
@@ -26,9 +28,8 @@ index 57c4dd8846867e6d850b6cd600d912f08e1cb40f..be7e1e32828fcbc31bb39045f6d31ffb
  # Seconds to wait for a Cast receiver to acknowledge an app launch.
  APP_LAUNCH_TIMEOUT = 30.0
  
- # Seconds the receiver app is kept running after playback stopped, so a
 diff --git a/music_assistant/providers/chromecast/dashboard.py b/music_assistant/providers/chromecast/dashboard.py
-index 51856823f3594e96e06e9802719077bea0428b08..635166eb2e04245b6b194162476b356e39553078 100644
+index 5185682..635166e 100644
 --- a/music_assistant/providers/chromecast/dashboard.py
 +++ b/music_assistant/providers/chromecast/dashboard.py
 @@ -9,21 +9,23 @@ from uuid import UUID
@@ -151,7 +152,7 @@ index 51856823f3594e96e06e9802719077bea0428b08..635166eb2e04245b6b194162476b356e
              return
 diff --git a/music_assistant/providers/chromecast/idle_close.py b/music_assistant/providers/chromecast/idle_close.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..73bb228a8a5fa38628ff4e41d51962154ae46e96
+index 0000000..73bb228
 --- /dev/null
 +++ b/music_assistant/providers/chromecast/idle_close.py
 @@ -0,0 +1,74 @@
@@ -230,7 +231,7 @@ index 0000000000000000000000000000000000000000..73bb228a8a5fa38628ff4e41d5196215
 +        self._tasks.add(task)
 +        task.add_done_callback(self._tasks.discard)
 diff --git a/music_assistant/providers/chromecast/provider.py b/music_assistant/providers/chromecast/provider.py
-index aae8e21379801a43d51ddb3b4233835bb017756e..a0b1b949d48b574959acbc2ea9b494c1e61670d2 100644
+index aae8e21..19dc9e2 100644
 --- a/music_assistant/providers/chromecast/provider.py
 +++ b/music_assistant/providers/chromecast/provider.py
 @@ -10,6 +10,8 @@ import time
@@ -242,13 +243,15 @@ index aae8e21379801a43d51ddb3b4233835bb017756e..a0b1b949d48b574959acbc2ea9b494c1
  from pychromecast.controllers.multizone import MultizoneManager
  from pychromecast.discovery import CastBrowser, SimpleCastListener
  
-@@ -21,14 +23,16 @@ from music_assistant.constants import (
+@@ -21,14 +23,18 @@ from music_assistant.constants import (
  from music_assistant.helpers.json import SerializableType
  from music_assistant.models.player_provider import PlayerProvider
  
 -from .constants import MULTICHANNEL_RECHECK_INTERVAL
 +from .constants import (
-+    CONF_DASHBOARD_IDLE_CLOSE, DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES, MULTICHANNEL_RECHECK_INTERVAL,
++    CONF_DASHBOARD_IDLE_CLOSE,
++    DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES,
++    MULTICHANNEL_RECHECK_INTERVAL,
 +)
  from .dashboard import ChromecastDashboards
  from .helpers import ChromecastInfo, without_ipv6_host_services
@@ -261,7 +264,7 @@ index aae8e21379801a43d51ddb3b4233835bb017756e..a0b1b949d48b574959acbc2ea9b494c1
      from music_assistant_models.enums import ProviderFeature
      from music_assistant_models.provider import ProviderManifest
      from pychromecast.models import CastInfo
-@@ -81,7 +85,22 @@ class ChromecastProvider(PlayerProvider):
+@@ -81,7 +87,16 @@ class ChromecastProvider(PlayerProvider):
  
      async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
          """Return Config entries to configure this provider."""
@@ -271,12 +274,6 @@ index aae8e21379801a43d51ddb3b4233835bb017756e..a0b1b949d48b574959acbc2ea9b494c1
 +            ConfigEntry(
 +                key=CONF_DASHBOARD_IDLE_CLOSE,
 +                type=ConfigEntryType.INTEGER,
-+                label="Close the now-playing dashboard when idle (minutes)",
-+                description="A Cast receiver keeps looping a keepalive video while a dashboard "
-+                "is open, which wakes any amplifier or TV wired to the device. A now-playing "
-+                "dashboard is closed, and the receiver app quit, once nothing has played on the "
-+                "device for this many minutes. 0 keeps dashboards open until they are "
-+                "disconnected. Takes effect after the provider is reloaded.",
 +                default_value=DEFAULT_DASHBOARD_IDLE_CLOSE_MINUTES,
 +                range=(0, 720),
 +                required=False,
@@ -285,9 +282,37 @@ index aae8e21379801a43d51ddb3b4233835bb017756e..a0b1b949d48b574959acbc2ea9b494c1
  
      async def discover_players(self) -> None:
          """Start the discovery of Cast devices, or offer again the ones it found unattached."""
+diff --git a/music_assistant/providers/chromecast/strings.json b/music_assistant/providers/chromecast/strings.json
+index 0ef7ea7..1ee4cd0 100644
+--- a/music_assistant/providers/chromecast/strings.json
++++ b/music_assistant/providers/chromecast/strings.json
+@@ -7,6 +7,10 @@
+     "defer_idle_volume": {
+       "label": "Apply volume changes at playback start",
+       "description": "Some Cast receivers accept a volume change while nothing is playing but keep playing at the old level once playback starts. Enable this if a volume change made while this player is idle does not take effect. The change is then shown right away and sent to the device when Music Assistant starts playback on it."
++    },
++    "dashboard_idle_close": {
++      "label": "Close the now-playing dashboard when idle (minutes)",
++      "description": "A Cast receiver keeps looping a keepalive video while a dashboard is open, which wakes any amplifier or TV wired to the device. A now-playing dashboard is closed, and the receiver app quit, once neither the player it shows nor the device itself has played for this many minutes. 0 keeps dashboards open until they are disconnected. Takes effect after the provider is reloaded."
+     }
+   },
+   "manifest": {
+diff --git a/music_assistant/translations/en.json b/music_assistant/translations/en.json
+index 2455090..def713a 100644
+--- a/music_assistant/translations/en.json
++++ b/music_assistant/translations/en.json
+@@ -1605,6 +1605,8 @@
+   "provider.builtin.media.playlist.recently_played.name": "Recently played tracks",
+   "provider.cbc_listen.manifest.description": "Listen to live radio stations, podcasts, and on-demand radio shows from CBC Listen, the audio service of the Canadian public broadcaster CBC.",
+   "provider.cbc_listen.media.folder.radio_shows.name": "Radio Shows",
++  "provider.chromecast.config_entries.dashboard_idle_close.description": "A Cast receiver keeps looping a keepalive video while a dashboard is open, which wakes any amplifier or TV wired to the device. A now-playing dashboard is closed, and the receiver app quit, once neither the player it shows nor the device itself has played for this many minutes. 0 keeps dashboards open until they are disconnected. Takes effect after the provider is reloaded.",
++  "provider.chromecast.config_entries.dashboard_idle_close.label": "Close the now-playing dashboard when idle (minutes)",
+   "provider.chromecast.config_entries.defer_idle_volume.description": "Some Cast receivers accept a volume change while nothing is playing but keep playing at the old level once playback starts. Enable this if a volume change made while this player is idle does not take effect. The change is then shown right away and sent to the device when Music Assistant starts playback on it.",
+   "provider.chromecast.config_entries.defer_idle_volume.label": "Apply volume changes at playback start",
+   "provider.chromecast.config_entries.use_mass_app.description": "By default, Music Assistant will use a special Music Assistant Cast Receiver app to play media on cast devices. It is tweaked to provide better metadata and future expansion. \n\nIf you want to use the official Google Cast Receiver app instead, disable this option, for example if your device has issues with the Music Assistant app.",
 diff --git a/tests/providers/chromecast/test_dashboard_idle_wiring.py b/tests/providers/chromecast/test_dashboard_idle_wiring.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e3d1581139084f53de8826c0f066deffc0dbffc
+index 0000000..8e3d158
 --- /dev/null
 +++ b/tests/providers/chromecast/test_dashboard_idle_wiring.py
 @@ -0,0 +1,122 @@
@@ -415,7 +440,7 @@ index 0000000000000000000000000000000000000000..8e3d1581139084f53de8826c0f066def
 +    closer.forget.assert_called_once_with(device_id)
 diff --git a/tests/providers/chromecast/test_idle_dashboard_close.py b/tests/providers/chromecast/test_idle_dashboard_close.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f3b304a1899498f8ef766b47f603948e086886d9
+index 0000000..f3b304a
 --- /dev/null
 +++ b/tests/providers/chromecast/test_idle_dashboard_close.py
 @@ -0,0 +1,102 @@

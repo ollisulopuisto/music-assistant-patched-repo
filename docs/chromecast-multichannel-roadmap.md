@@ -44,7 +44,7 @@ Enable true multichannel (5.1, 7.1) audio playback from Music Assistant to suppo
 
 ## 6. Test Hypotheses (Target: Ultracast TV)
 
-We will use a custom test script `scripts/chromecast-multichannel/multichannel_tester.py` to test the following hypotheses on "Ultracast TV" (192.168.1.205):
+We will use a custom test script `scripts/chromecast-multichannel/multichannel_tester.py` to test the following hypotheses on "Ultracast TV":
 
 ### Hypothesis 1: Native Multichannel FLAC
 *   **Method:** Stream 5.1 FLAC file directly.

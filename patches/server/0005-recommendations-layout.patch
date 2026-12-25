@@ -14,21 +14,23 @@ library's own.
 recommendations_layout.json in the data directory takes that over, read on every
 request so an edit applies without a restart:
 
-  dedupe  keep one row per translation key, the library's own by preference
-          (on unless switched off, since a row twice is never wanted)
+  dedupe  drop a row of another provider that the library offers itself, which is
+          one with the same translation key (off unless switched on: services share
+          keys, so "Recently played on Spotify" would go as well)
   hide    patterns for rows not to offer at all
   order   patterns for rows to put first, in that order; the rest keep their
           interleaved order after them
 
 A pattern is a case-insensitive fnmatch against provider:item_id, item_id,
-translation_key and name:<row name>. A missing or malformed file changes nothing
-but the dedupe. The helper has no imports from the server, so its test loads it
+translation_key and name:<row name>. A missing or malformed file changes nothing.
+The helper has no imports from the server, so its test loads it
 by path and runs without the server's dependencies.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
 
 diff --git a/music_assistant/controllers/music/recommendations/controller.py b/music_assistant/controllers/music/recommendations/controller.py
-index f44c3a1f28ac7da38a060d65976cddfd44b668b6..62833bb4f46f463d1c9d623aafeea9d021d313c2 100644
+index f44c3a1..62833bb 100644
 --- a/music_assistant/controllers/music/recommendations/controller.py
 +++ b/music_assistant/controllers/music/recommendations/controller.py
 @@ -24,6 +24,7 @@ from music_assistant.controllers.music.constants import (
@@ -52,10 +54,10 @@ index f44c3a1f28ac7da38a060d65976cddfd44b668b6..62833bb4f46f463d1c9d623aafeea9d0
          self,
 diff --git a/music_assistant/controllers/music/recommendations/layout.py b/music_assistant/controllers/music/recommendations/layout.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba5739e93410d48fd29598a08411eea13b123da4
+index 0000000..2a4deee
 --- /dev/null
 +++ b/music_assistant/controllers/music/recommendations/layout.py
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,90 @@
 +"""Optional user layout for the recommendation rows: drop duplicates, hide rows, set their order.
 +
 +The rows of all providers are interleaved one per source per pass, with no say over which rows exist, which
@@ -68,13 +70,13 @@ index 0000000000000000000000000000000000000000..ba5739e93410d48fd29598a08411eea1
 +      "order": ["in_progress", "recently_played", "recommendations:*"]
 +    }
 +
-+* dedupe (default true): of rows sharing a translation_key keep one, preferring the library's own.
++* dedupe (default false): a row the library offers itself (the same translation_key) is dropped from the others.
 +* hide: rows matching any pattern are not offered at all.
 +* order: rows matching an earlier pattern come first; the rest keep their interleaved order after them.
 +
 +A pattern is a case-insensitive fnmatch against `provider:item_id`, `item_id`, `translation_key` and
 +`name:<row name>`. The file is read on every request, so edits apply without a restart. A missing or broken file
-+leaves the rows as they were (but for dedupe).
++leaves the rows as they were.
 +"""
 +
 +from __future__ import annotations
@@ -92,7 +94,7 @@ index 0000000000000000000000000000000000000000..ba5739e93410d48fd29598a08411eea1
 +    """Read the layout file; anything missing or malformed means no layout."""
 +    try:
 +        data = json.loads((Path(storage_path) / LAYOUT_FILENAME).read_text(encoding="utf-8"))
-+    except (OSError, ValueError):
++    except OSError, ValueError:
 +        return {}
 +    return data if isinstance(data, dict) else {}
 +
@@ -119,28 +121,24 @@ index 0000000000000000000000000000000000000000..ba5739e93410d48fd29598a08411eea1
 +
 +
 +def _dedupe(rows: list[Any]) -> list[Any]:
-+    """Keep one row per translation_key, the library's own when it has one."""
-+    chosen: dict[str, Any] = {}
-+    for row in rows:
-+        key = str(getattr(row, "translation_key", "") or "")
-+        if not key:
-+            continue
-+        current = chosen.get(key)
-+        if current is None or (
-+            getattr(row, "provider", None) == LIBRARY_PROVIDER
-+            and getattr(current, "provider", None) != LIBRARY_PROVIDER
-+        ):
-+            chosen[key] = row
++    """Drop the rows of other providers that the library offers itself."""
++    own = {
++        row.translation_key
++        for row in rows
++        if getattr(row, "provider", None) == LIBRARY_PROVIDER
++        and getattr(row, "translation_key", None)
++    }
 +    return [
 +        row
 +        for row in rows
-+        if not getattr(row, "translation_key", None) or chosen[str(row.translation_key)] is row
++        if getattr(row, "provider", None) == LIBRARY_PROVIDER
++        or getattr(row, "translation_key", None) not in own
 +    ]
 +
 +
 +def apply_layout(rows: list[Any], layout: dict[str, Any]) -> list[Any]:
 +    """Return the rows with duplicates dropped, hidden rows removed and the wanted order applied."""
-+    if layout.get("dedupe", True):
++    if layout.get("dedupe"):
 +        rows = _dedupe(rows)
 +    hide = [str(p) for p in layout.get("hide") or []]
 +    if hide:
@@ -152,10 +150,10 @@ index 0000000000000000000000000000000000000000..ba5739e93410d48fd29598a08411eea1
 +    return rows
 diff --git a/tests/controllers/music/test_recommendations_layout.py b/tests/controllers/music/test_recommendations_layout.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cdb1e1cf01ac2c4527000ee41f3646ad769e387e
+index 0000000..f21b280
 --- /dev/null
 +++ b/tests/controllers/music/test_recommendations_layout.py
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,103 @@
 +"""The recommendations layout file: duplicate rows dropped, rows hidden, rows ordered."""
 +
 +from __future__ import annotations
@@ -177,7 +175,9 @@ index 0000000000000000000000000000000000000000..cdb1e1cf01ac2c4527000ee41f3646ad
 +
 +
 +def row(provider: str, item_id: str, name: str, key: str | None = None) -> SimpleNamespace:
-+    return SimpleNamespace(provider=provider, item_id=item_id, name=name, translation_key=key or item_id)
++    return SimpleNamespace(
++        provider=provider, item_id=item_id, name=name, translation_key=key or item_id
++    )
 +
 +
 +ROWS = [
@@ -193,36 +193,59 @@ index 0000000000000000000000000000000000000000..cdb1e1cf01ac2c4527000ee41f3646ad
 +    return [r.item_id for r in rows]
 +
 +
-+def test_no_layout_only_drops_duplicates_and_keeps_the_librarys_own() -> None:
-+    out = layout.apply_layout(ROWS, {})
-+    assert ids(out) == ["recently_added_albums", "lastfm_geo_artists", "trending", "most_played_tracks"]
++def test_without_a_layout_every_row_is_offered() -> None:
++    assert layout.apply_layout(ROWS, {}) == ROWS
++
++
++def test_dedupe_drops_what_the_library_offers_itself() -> None:
++    out = layout.apply_layout(ROWS, {"dedupe": True})
++    assert ids(out) == [
++        "recently_added_albums",
++        "lastfm_geo_artists",
++        "trending",
++        "most_played_tracks",
++    ]
 +    assert out[0].provider == "recommendations"
 +
 +
-+def test_dedupe_can_be_switched_off() -> None:
-+    assert len(layout.apply_layout(ROWS, {"dedupe": False})) == len(ROWS)
++def test_dedupe_keeps_the_same_row_of_two_services() -> None:
++    rows = [
++        row("spotify--a", "new", "New", "new_releases"),
++        row("deezer", "new", "New", "new_releases"),
++    ]
++    assert layout.apply_layout(rows, {"dedupe": True}) == rows
 +
 +
 +def test_rows_without_a_key_are_never_deduped() -> None:
 +    a = SimpleNamespace(provider="x", item_id="a", name="A", translation_key=None)
 +    b = SimpleNamespace(provider="y", item_id="b", name="B", translation_key=None)
-+    assert layout.apply_layout([a, b], {}) == [a, b]
++    assert layout.apply_layout([a, b], {"dedupe": True}) == [a, b]
 +
 +
 +def test_hide_matches_provider_id_key_and_name_case_insensitively() -> None:
 +    assert "lastfm_geo_artists" not in ids(layout.apply_layout(ROWS, {"hide": ["LASTFM:*"]}))
 +    assert "trending" not in ids(layout.apply_layout(ROWS, {"hide": ["name:trending"]}))
 +    assert "lastfm_geo_artists" not in ids(layout.apply_layout(ROWS, {"hide": ["*geo_artists*"]}))
-+    assert "most_played_tracks" not in ids(layout.apply_layout(ROWS, {"hide": ["most_played_tracks"]}))
++    assert "most_played_tracks" not in ids(
++        layout.apply_layout(ROWS, {"hide": ["most_played_tracks"]})
++    )
 +
 +
 +def test_order_puts_matches_first_in_pattern_order_and_keeps_the_rest_in_place() -> None:
 +    out = layout.apply_layout(ROWS, {"order": ["most_played_tracks", "trending"]})
-+    assert ids(out) == ["most_played_tracks", "trending", "recently_added_albums", "lastfm_geo_artists"]
++    assert ids(out) == [
++        "most_played_tracks",
++        "trending",
++        "subsonic_new_albums",
++        "recently_added_albums",
++        "lastfm_geo_artists",
++    ]
 +
 +
 +def test_order_applies_after_hide() -> None:
-+    out = layout.apply_layout(ROWS, {"hide": ["trending"], "order": ["trending", "most_played_tracks"]})
++    out = layout.apply_layout(
++        ROWS, {"hide": ["trending"], "order": ["trending", "most_played_tracks"]}
++    )
 +    assert ids(out)[0] == "most_played_tracks" and "trending" not in ids(out)
 +
 +

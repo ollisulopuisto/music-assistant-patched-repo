@@ -8,10 +8,10 @@ Written 2026-09-26. Covers the architecture, patches, current system state, and 
 
 | Component / Repo | Location / Endpoint | Branch / Service | Role / Status |
 | :--- | :--- | :--- | :--- |
-| **`music-assistant-patched-repo`** | `/Users/dst/Documents/koodi/music-assistant-patched-repo` | `main` | Orchestration repo, patch source (`patches/`), test media, add-on specs. |
-| **`MPD` fork** | `/Users/dst/Documents/koodi/mpd`<br>`https://github.com/ollisulopuisto/MPD` | `macos-multichannel` | Fork of `MusicPlayerDaemon/MPD` with macOS CoreAudio multichannel fixes. Pushed to GitHub. |
-| **Native MPD Daemon** | Mac Studio host (`192.168.1.222:6600` / `localhost:6600`) | `fi.sulopuisto.mpd-native` (PID 5307) | Runs native MPD 0.24.15 talking directly to `DENON-AVR` over HDMI via CoreAudio. |
-| **HAOS VM** | Home Assistant OS VM (`192.168.1.202`) | Test Add-on on `:18095` | `local_haos_hdmi_mpd` **uninstalled & removed**. `local_ma_multichannel_test` has server wheel `.14`. |
+| **`music-assistant-patched-repo`** | `~/Documents/koodi/music-assistant-patched-repo` | `main` | Orchestration repo, patch source (`patches/`), test media, add-on specs. |
+| **`MPD` fork** | `~/Documents/koodi/mpd`<br>`https://github.com/ollisulopuisto/MPD` | `macos-multichannel` | Fork of `MusicPlayerDaemon/MPD` with macOS CoreAudio multichannel fixes. Pushed to GitHub. |
+| **Native MPD Daemon** | Mac Studio host (`<mac>:6600` / `localhost:6600`) | `fi.sulopuisto.mpd-native` (PID 5307) | Runs native MPD 0.24.15 talking directly to `DENON-AVR` over HDMI via CoreAudio. |
+| **HAOS VM** | Home Assistant OS VM (`<ha-host>`) | Test Add-on on `:18095` | `local_haos_hdmi_mpd` **uninstalled & removed**. `local_ma_multichannel_test` has server wheel `.14`. |
 
 ---
 
@@ -75,14 +75,14 @@ The following patches have been developed and tested in the MA server pipeline:
 
 ### Packaging & Staging
 * Built wheels: `music_assistant-2.10.4+upnext.11`, `.13`, and latest `.14` located in `haos-ma-multichannel-test/`.
-* Test add-on `local_ma_multichannel_test` on HAOS (`192.168.1.202:18095`) was rebuilt with `.14`. Server package verification verified gain `1.000000001` and correlation `0.999999999999` on DST DFF decodes.
+* Test add-on `local_ma_multichannel_test` on HAOS (`<ha-host>:18095`) was rebuilt with `.14`. Server package verification verified gain `1.000000001` and correlation `0.999999999999` on DST DFF decodes.
 
 ---
 
 ## 4. Navidrome Multichannel & DTS Support
 
 Documented in `docs/plans/2026-09-25-navidrome-multichannel-serving.md`:
-* Patch [`patches/navidrome/0001-dts-multichannel-streaming.patch`](file:///Users/dst/Documents/koodi/music-assistant-patched-repo/patches/navidrome/0001-dts-multichannel-streaming.patch) adds an `ffprobe` fallback to Navidrome's `gotaglib` adapter when scanning raw `.dts` files without standard tags.
+* Patch [`patches/navidrome/0001-dts-multichannel-streaming.patch`](patches/navidrome/0001-dts-multichannel-streaming.patch) adds an `ffprobe` fallback to Navidrome's `gotaglib` adapter when scanning raw `.dts` files without standard tags.
 
 ---
 
@@ -117,8 +117,8 @@ mpc clear && mpc add 5.1-spoken-channel-identification.flac && mpc play
    * Adjust AVR volume knob to a moderate level (software volume is disabled).
    * Run `mpc play` and confirm each channel speaks from the correct physical speaker.
 2. **Connect Music Assistant to Native MPD**:
-   * Add the MPD player provider in Music Assistant (`local_ma_multichannel_test` on `http://192.168.1.202:18095`).
-   * Point to host `192.168.1.222` port `6600`.
+   * Add the MPD player provider in Music Assistant (`local_ma_multichannel_test` on `http://<ha-host>:18095`).
+   * Point to host `<mac>` port `6600`.
    * Configure MA's advertised stream address/port so MPD can reach MA stream URLs over the LAN (avoid container internal `172.30.33.4`).
 3. **Commit MA Server Changes**:
    * When ready to publish to production add-on (`music-assistant-upnext-test`), commit the modified `README.md`, `patches/server/0004-*`, and untracked `0120*` through `0122*` patches to `main` (which will trigger CI build `build-patched.yml`).
@@ -132,12 +132,12 @@ mpc clear && mpc add 5.1-spoken-channel-identification.flac && mpc play
 The local MPV → CoreAudio route played the 96 kHz/24-bit 5.1 Bob Marley file cleanly.
 To let MA control that route, `native-mpv-bridge/bridge.py` now exposes the MPD
 commands MA uses and drives MPV over its private Unix IPC socket. The bridge was
-reachable at `192.168.1.222:6601`, and MA+ (`27d294da_music_assistant_upnext_test`,
+reachable at `<mac>:6601`, and MA+ (`27d294da_music_assistant_upnext_test`,
 version `.13`, `host_network: true`) connected and authenticated successfully.
 On Play, MA sent `clear`, `add`, and `play`; the protocol bridge is functioning.
 
 MPV then failed to load MA+'s stream. Its URL host/port (logged without its path
-or token) was `192.168.1.202:8097`. MPV/FFmpeg in the managed agent execution
+or token) was `<ha-host>:8097`. MPV/FFmpeg in the managed agent execution
 returned `No route to host`. A header-only `curl` request to the same stream URL
 returned `200 audio/wav`; a direct `curl` to the base endpoint returned `404` as
 expected. A silent MPV probe launched from macOS Terminal connected to the same
@@ -146,7 +146,7 @@ isolates the fetch failure to the managed agent execution environment; MA+ and
 the Mac's LAN route are reachable from Terminal.
 
 The bridge is now running idle from a macOS Terminal at
-`192.168.1.222:6601`. MA+'s two MPD connections initially stayed disconnected
+`<mac>:6601`. MA+'s two MPD connections initially stayed disconnected
 after the bridge restart, so I restarted MA+ at 00:32 local; it came back on
 `.13` and both MPD connections re-established. The player is idle and no audio
 is active. Retry the track from MA+ to verify the Terminal-launched MPV can fetch
@@ -155,7 +155,7 @@ the stream. The command to restart the bridge later:
 ```sh
 cd ~/Documents/koodi/music-assistant-patched-repo
 python3 native-mpv-bridge/bridge.py \
-  --listen 192.168.1.222 --port 6601 --verbose
+  --listen <mac> --port 6601 --verbose
 ```
 
 The MPV bridge disables yt-dlp fallback and redacts HTTP URLs from its logs.

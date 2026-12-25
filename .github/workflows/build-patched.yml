@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       server_ref:
-        description: "Server tag/branch to build (default: newest stable release tag)"
+        description: "Server release tag to build, betas included (default: the newest stable release)"
         required: false
         type: string
       force:
@@ -53,10 +53,10 @@ on:
       - "patches/server/**"
       - "patches/frontend/**"
 
+# Each job that needs to write says so itself. The test and frontend jobs run a few
+# thousand third-party packages, which have no business with a token that can push.
 permissions:
-  contents: write
-  packages: write
-  issues: write
+  contents: read
 
 concurrency:
   group: build-patched
@@ -64,7 +64,6 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  SERVER_REPO: music-assistant/server
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/ma-server-patched
   ADDON_CONFIG: music-assistant-upnext-test/config.yaml
 
@@ -73,98 +72,72 @@ jobs:
     name: Resolve upstream version
     runs-on: ubuntu-latest
     outputs:
-      server_ref: ${{ steps.pick.outputs.server_ref }}
+      server_ref: ${{ steps.upstream.outputs.server_ref }}
+      frontend_ref: ${{ steps.upstream.outputs.frontend_ref }}
       version: ${{ steps.pick.outputs.version }}
       wheel_version: ${{ steps.pick.outputs.wheel_version }}
       changed: ${{ steps.pick.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Pick the upstream ref and the version to publish
-        id: pick
+      - name: Find the upstream release and the frontend it pins
+        id: upstream
         env:
           REQUESTED: ${{ inputs.server_ref }}
+        # the frontend pin is the contract between the two repos; building any other
+        # version risks a frontend speaking an API this server does not
+        run: |
+          set -euo pipefail
+          python3 scripts/upstream.py --server-ref "$REQUESTED" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Pick the version to publish
+        id: pick
+        env:
+          server_ref: ${{ steps.upstream.outputs.server_ref }}
+          counter: ${{ steps.upstream.outputs.build }}
           FORCE: ${{ inputs.force }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ -n "$REQUESTED" ]; then
-            server_ref="$REQUESTED"
-          else
-            # newest x.y.z tag; rc and dev tags carry a suffix and the anchors exclude them
-            server_ref=$(git ls-remote --tags --refs --sort=-v:refname \
-                "https://github.com/${SERVER_REPO}" \
-              | sed -n 's#.*refs/tags/##p' \
-              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
-              | head -1)
-          fi
-          if [ -z "$server_ref" ]; then
-            echo "could not resolve an upstream release tag" >&2
-            exit 1
-          fi
-
           # The published version is the upstream one plus our own counter, so it sorts
           # above the upstream release and says on its face what it was built from.
           current=$(sed -n 's/^version:[[:space:]]*//p' "$ADDON_CONFIG" | head -1 | tr -d "\"' \t\r")
-          base="${server_ref}-upnext"
-          counter=1
-          if [ "${current%.*}" = "$base" ]; then
-            # same upstream release as last time: only a patch change warrants a rebuild
-            if [ "$FORCE" != "true" ] && [ "$EVENT" = "schedule" ]; then
-              echo "changed=false" >> "$GITHUB_OUTPUT"
-              echo "$current is already built from $server_ref; nothing to do"
-              exit 0
-            fi
-            counter=$(( ${current##*.} + 1 ))
+          # same upstream release as last time: only a patch change warrants a rebuild
+          if [ "${current%.*}" = "${server_ref}-upnext" ] \
+            && [ "$FORCE" != "true" ] && [ "$EVENT" = "schedule" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "$current is already built from $server_ref; nothing to do"
+            exit 0
           fi
 
           # Two spellings of the same version, because the two namespaces disagree:
           # a Docker tag cannot contain '+', and PEP 440 will not accept '-upnext.1'.
           # The Python one is a local version, which is precisely the notion of "this
           # upstream release plus local modifications".
-          echo "server_ref=$server_ref" >> "$GITHUB_OUTPUT"
           echo "version=${server_ref}-upnext.${counter}" >> "$GITHUB_OUTPUT"
           echo "wheel_version=${server_ref}+upnext.${counter}" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
-          echo "Building ${base}.${counter} from upstream $server_ref"
+          echo "Building ${server_ref}-upnext.${counter}"
 
   frontend:
     name: Build the patched frontend wheel
     needs: resolve
     if: needs.resolve.outputs.changed == 'true'
     runs-on: ubuntu-latest
-    outputs:
-      pinned: ${{ steps.pin.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Read the frontend version the server pins
-        id: pin
-        run: |
-          set -euo pipefail
-          # the pin is the contract between the two repos; building any other version
-          # risks a frontend speaking an API this server does not
-          curl -fsSL \
-            "https://raw.githubusercontent.com/${SERVER_REPO}/${{ needs.resolve.outputs.server_ref }}/requirements_all.txt" \
-            -o requirements_all.txt
-          # upstream moved the pin from ==version to a direct wheel URL; accept both
-          pinned=$(sed -n \
-            -e 's/^music-assistant-frontend==\([^[:space:]]*\).*/\1/p' \
-            -e 's/^music-assistant-frontend @ .*releases\/download\/\([^/]*\)\/.*$/\1/p' \
-            requirements_all.txt | head -1 | tr -d '\r')
-          if [ -z "$pinned" ]; then
-            echo "no music-assistant-frontend pin found in the server's requirements" >&2
-            exit 1
-          fi
-          echo "version=$pinned" >> "$GITHUB_OUTPUT"
-          echo "Server pins frontend $pinned"
-
-      - name: Check out the frontend at that version
+      - name: Check out the frontend version the server pins
         uses: actions/checkout@v7
         with:
           repository: music-assistant/frontend
-          ref: ${{ steps.pin.outputs.version }}
+          ref: ${{ needs.resolve.outputs.frontend_ref }}
           path: frontend
+          persist-credentials: false
 
       - name: Apply the frontend patches
         working-directory: frontend
@@ -179,7 +152,7 @@ jobs:
             echo "::endgroup::"
           done
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           # the pnpm version comes from the frontend's own packageManager field;
           # this repository's root has no package.json for the action to read
@@ -187,21 +160,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
 
-      - name: Build and check the bundle
+      - name: Build the bundle
         working-directory: frontend
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
-          pnpm exec vue-tsc --noEmit
           pnpm exec vite build
 
       - name: Build the wheel
         working-directory: frontend
         env:
-          PINNED: ${{ steps.pin.outputs.version }}
+          PINNED: ${{ needs.resolve.outputs.frontend_ref }}
         run: |
           set -euo pipefail
           # keep the pinned version number: the server's own metadata asks for exactly
@@ -232,101 +202,24 @@ jobs:
           retention-days: 1
 
   verify:
-    name: Test the patched tree
+    name: Test the patched trees
     needs: resolve
     if: needs.resolve.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Check out the upstream server release
-        uses: actions/checkout@v7
-        with:
-          repository: music-assistant/server
-          ref: ${{ needs.resolve.outputs.server_ref }}
-          path: source
-
-      - name: Apply the server patches
-        working-directory: source
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for patch in ../patches/server/*.patch; do
-            echo "::group::$(basename "$patch")"
-            git apply --verbose "$patch"
-            echo "::endgroup::"
-          done
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version-file: source/.python-version
-
-      - name: Install
-        working-directory: source
-        run: |
-          set -euo pipefail
-          # upstream's own recipe (see its .github/workflows/test.yml): requirements_all
-          # carries the --extra-index-url that resolves torch to the small CPU wheel,
-          # which pyproject's bare pin would otherwise turn into a multi-gigabyte one
-          pip install uv
-          uv pip install --system --index-strategy unsafe-best-match \
-            . .[test] -r requirements_all.txt
-
-      - name: Install FFmpeg for stream tests
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
-
-      - name: Run the patched providers' tests
-        working-directory: source
-        run: |
-          set -euo pipefail
-          # a patch can apply cleanly to a refactored provider and still be wrong for it;
-          # publishing an image whose provider is quietly broken is worse than publishing
-          # nothing. Architecture-independent, so this runs once rather than per-arch.
-          python -m pytest tests/providers/pocketcasts tests/providers/hvsc -q
-
-      - name: Run the first-letter jump tests
-        working-directory: source
-        run: |
-          set -euo pipefail
-          # patch 0004 carries its own suite; outside the gate, a listing that raised
-          # NameError on random ordering shipped in 2.10.4-upnext.12
-          python -m pytest tests/controllers/music/test_library_first_letter_jump.py -q
-
-      - name: Run multichannel and DSD regression tests
-        working-directory: source
-        run: |
-          set -euo pipefail
-          # These cases contain the regression coverage carried by patches 0120–0123.
-          # Keep them in the publish gate so a patch that applies but breaks its behavior
-          # cannot produce a new add-on image.
-          python -m pytest -q \
-            tests/controllers/config/test_config_protocol_defaults.py \
-            -k test_mpd_player_exposes_multichannel_and_hires_settings
-          python -m pytest -q \
-            tests/controllers/streams/test_audio_analysis_controller.py \
-            tests/controllers/streams/test_audio_buffer.py \
-            tests/controllers/streams/test_buffer_pcm_format.py \
-            tests/controllers/streams/test_flow_format.py \
-            tests/helpers/test_audio.py \
-            tests/helpers/test_dsp.py \
-            tests/providers/filesystem_local/test_sync_config.py
-          # Run the FFmpeg cases that cover our changed layout/downmix logic. The
-          # rest of this upstream module includes an afir=irnorm integration test,
-          # an option absent from the runner's FFmpeg build.
-          python -m pytest -q \
-            tests/helpers/test_ffmpeg.py::test_get_ffmpeg_args_downmixes_multichannel_for_single_channel_output \
-            tests/helpers/test_ffmpeg.py::test_get_ffmpeg_args_names_known_channel_layouts \
-            tests/helpers/test_ffmpeg.py::test_get_ffmpeg_args_omits_ambiguous_layouts \
-            tests/helpers/test_ffmpeg.py::test_multichannel_pcm_folds_down_without_stretching
+    # publishing an image that is quietly broken is worse than publishing nothing.
+    # Architecture-independent, so this runs once rather than per-arch.
+    uses: ./.github/workflows/test-patches.yml
+    with:
+      server_ref: ${{ needs.resolve.outputs.server_ref }}
+      frontend_ref: ${{ needs.resolve.outputs.frontend_ref }}
 
   build:
     name: Build ${{ matrix.arch }}
     needs: [resolve, frontend, verify]
     if: needs.resolve.outputs.changed == 'true'
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     strategy:
       # one architecture failing should not throw away the other
       fail-fast: false
@@ -338,6 +231,8 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check out the upstream server release
         uses: actions/checkout@v7
@@ -345,6 +240,7 @@ jobs:
           repository: music-assistant/server
           ref: ${{ needs.resolve.outputs.server_ref }}
           path: source
+          persist-credentials: false
 
       - name: Apply the server patches
         working-directory: source
@@ -398,10 +294,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
 
       - name: Build and push the per-architecture image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: source
           file: source/Dockerfile
@@ -414,14 +312,19 @@ jobs:
           # Use the upstream Dockerfile's base-image pin for the checked-out release.
           build-args: |
             MASS_VERSION=${{ needs.resolve.outputs.wheel_version }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          # No build cache, here or in the frontend job. The tests run third-party packages
+          # that could write to it, and what they wrote would end up in the image. It did not
+          # pay either: storing it took 2.5 to 8 minutes to save 2 of compiling sidplayfp.
 
   publish:
     name: Publish the tag and point the add-on at it
     needs: [resolve, build]
     if: needs.resolve.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      issues: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -515,7 +418,7 @@ jobs:
               owner, repo, state: "open", labels: "build-failure", per_page: 100,
             });
             for (const issue of existing) {
-              if (issue.title === title || issue.labels.some((l) => l.name === "build-failure")) {
+              if (issue.title === title) {
                 const version = process.env.VERSION;
                 const serverRef = process.env.SERVER_REF;
                 await github.rest.issues.createComment({
@@ -535,6 +438,8 @@ jobs:
     needs: [resolve, frontend, verify, build, publish]
     if: failure()
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
     steps:
       # The workflow this replaced failed nightly for three months in silence. An
       # issue is the cheapest thing that actually reaches someone; it is reopened

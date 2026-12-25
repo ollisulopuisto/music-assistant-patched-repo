@@ -8,6 +8,23 @@ which the build writes.
 
 ## [Unreleased]
 
+- An audit of every patch, fixing what it found. Each fix has a test that failed first; nothing here was tried on a device.
+  - Sleep timer (server 0014, frontend 0010): "end of the album" and "finish within" are timed anew. Skipping, seeking, another speed, a pause or an announcement moves the stop with the music; a crossfade that ends the last track early still stops there; an album counts as one album when only some of its tracks are matched to the library. "End of the track" and "end of the chapter" are upstream's own. "Until the end of the album" is offered only for a track that has one. Server 0018, a test of the old code, is dropped.
+  - Spotify Soloist (server 0010): 5 seconds without audio from the capture ended the track. This patch only meant to log the silence, but its check raised an error of its own. It may explain some of the stalls; the logs of a stall would tell.
+  - Stereo from a surround file that is buffered as float (server 0122) came out about 7.7 dB too loud and clipped. A squeezelite player set to one channel was announced as having as many as the source (server 0120).
+  - Now-playing dashboard: the stream format and the artist image never reached it (server 0011). Idle close stopped music that the Cast device played by itself, and a device that did not answer in time kept its dashboard session (server 0013 and 0017).
+  - Pocket Casts: Up Next is read from the account on every visit, where the listing cache had shown an older queue, and it opens in queue order (server 0001, frontend 0015). An episode without show notes no longer breaks its folder (server 0003).
+  - Discover rows: rows of Spotify, Deezer and others vanished when they shared a translation key with another service's row, so "Recently played on Spotify" was gone (server 0005). `dedupe` in `recommendations_layout.json` is now off unless switched on, and drops only what the library offers itself.
+  - Jump strips (frontend 0006, 0009, 0014): the numbered strip stays in view while scrolling, a jump lands on the row below it, and it no longer lies over the Close and Settings buttons. The A-Z strip also shows on lists sorted by artist or album name.
+  - Show notes (frontend 0001 and 0002): `class` and `style` in a feed's HTML are removed, so an episode cannot lay itself over the app. Numbered episodes show their notes too, and the fullscreen notes start from the top for each episode.
+  - The settings texts of server 0013 and 0120 are where upstream's checks and translations expect them.
+- The sidplayfp build checks the two emulator sources against the commits they were pinned at (server 0131).
+- Publish build: only the jobs that publish can write to the repository, the packages or the issues; the tests and the frontend build run with a read-only token. Third-party actions are pinned to a commit. The build cache is gone: the tests run third-party packages that could have written to it, and storing it took 2.5 to 8 minutes to save about 2.
+  - The pull request check and the publish build find the upstream version with the same script and run the same tests (`scripts/upstream.py`, `test-patches.yml`), so a new upstream release cannot pass in one and fail in the other. The tests cover every test file the patches touch, not a list kept by hand.
+  - Building an older or a beta release by hand continues that release's own numbering instead of reusing a published version, and a branch name is refused.
+  - A successful build closes only its own failure issue. The add-on's changelog shows wrapped patch titles whole.
+- Documentation: the README lists every patch and a test keeps it so; home network addresses and local paths are replaced by placeholders (they remain in the git history).
+
 - HVSC tunes start playing while they are being rendered (server 0130). The whole tune used to be rendered into a temporary file first, and in the add-on that file lives in memory: a 3-minute tune took over 3 s and 32 MB, a 10-minute one 10 s and 106 MB, on a machine faster than most Home Assistant hosts. The first audio of a 3-minute tune now comes after 0.1 s, nothing is written, and stopping ends the emulator at once. Measured with the real sidplayfp through FFmpeg; not tried on a device.
   - Seeking works. The emulator has to play up to the asked point first, at about 50 times playback speed here.
   - A download from the HVSC mirror is capped at 1 MB, times out after 30 s and must be a SID file. An emulator that fails now reports its own message.

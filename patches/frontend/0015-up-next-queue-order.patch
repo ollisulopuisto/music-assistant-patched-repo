@@ -1,0 +1,91 @@
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 15:00:00 +0000
+Subject: [PATCH] Show the Pocket Casts Up Next queue in the order it plays
+
+A podcast opens with its newest episode first, which shuffled the queue. The Up Next podcast
+now opens in its own order; other podcasts are unchanged.
+---
+
+diff --git a/src/views/PodcastDetails.vue b/src/views/PodcastDetails.vue
+index eedb1d3..7351b88 100644
+--- a/src/views/PodcastDetails.vue
++++ b/src/views/PodcastDetails.vue
+@@ -33,6 +33,7 @@
+           :show-track-number="true"
+           :show-refresh-button="true"
+           :sort-listing="ListingType.PODCAST_EPISODES"
++          :default-sort-by="defaultSortBy"
+           library-toolbar
+           :show-count="false"
+           :load-paged-data="loadPodcastEpisodes"
+@@ -94,6 +95,16 @@ const itemDetails = ref<Podcast>();
+ const countedEpisodes = ref<number>();
+ // counts the requests for that count, so only the latest one sets it
+ let episodeCountRequest = 0;
++// Pocket Casts' Up Next is a queue: it is listed from the episode that plays first,
++// where a feed starts from the newest
++const defaultSortBy = () =>
++  itemDetails.value?.provider_mappings.some(
++    (mapping) =>
++      mapping.provider_domain === "pocketcasts" &&
++      mapping.item_id === "up_next",
++  )
++    ? "position:asc"
++    : undefined;
+ const storedEpisodeCount = computed(
+   () => itemDetails.value?.total_episodes || undefined,
+ );
+diff --git a/tests/views/PodcastDetails.test.ts b/tests/views/PodcastDetails.test.ts
+index c08bbbe..3984dee 100644
+--- a/tests/views/PodcastDetails.test.ts
++++ b/tests/views/PodcastDetails.test.ts
+@@ -4,6 +4,7 @@ import type {
+   ListingType,
+   Podcast,
+   PodcastEpisode,
++  ProviderMapping,
+   SortDirection,
+   SortField,
+ } from "@/plugins/api/interfaces";
+@@ -61,7 +62,13 @@ vi.mock("@/components/ProviderDetails.vue", () => ({
+ vi.mock("@/components/ItemsListing.vue", () => ({
+   default: {
+     name: "ItemsListing",
+-    props: ["parentItem", "loadPagedData", "path", "sortListing"],
++    props: [
++      "parentItem",
++      "loadPagedData",
++      "path",
++      "sortListing",
++      "defaultSortBy",
++    ],
+     template: '<div data-listing data-row="episodes" />',
+   },
+ }));
+@@ -442,4 +449,26 @@ describe("PodcastDetails", () => {
+ 
+     expect(hero(wrapper).props("episodeCount")).toBe(EPISODES.length + 1);
+   });
++
++  // Pocket Casts' Up Next is a queue: it plays from its first episode on
++  it.each([
++    ["up_next", "position:asc"],
++    ["abc", undefined],
++  ])("lists the episodes of %s from %s by default", async (itemId, sort) => {
++    mockGetPodcast.mockResolvedValue({
++      ...LIBRARY_SHOW,
++      provider_mappings: [
++        {
++          item_id: itemId,
++          provider_domain: "pocketcasts",
++          provider_instance: "pocketcasts--a",
++        } as ProviderMapping,
++      ],
++    });
++    const wrapper = await mountDetails();
++    const defaultSortBy = listing(wrapper).props("defaultSortBy") as
++      (() => string | undefined) | undefined;
++
++    expect(defaultSortBy?.()).toBe(sort);
++  });
+ });

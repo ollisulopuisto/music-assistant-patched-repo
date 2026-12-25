@@ -11,9 +11,10 @@ the listing to it, and paging continues from there.
 The strip needs the playlist's length, so the view counts it alongside the first
 page and passes it down as the listing total. The strip stays hidden for other
 sorts (the A-Z strip covers name orders) and while a search narrows the list.
+---
 
 diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
-index 828757faa38e303aca8085fd41a162691828fccd..53f7d24c900db47a3fd9f5efad3b59e2b4c24060 100644
+index 828757f..53f7d24 100644
 --- a/src/components/ItemsListing.vue
 +++ b/src/components/ItemsListing.vue
 @@ -469,6 +469,13 @@
@@ -85,13 +86,15 @@ index 828757faa38e303aca8085fd41a162691828fccd..53f7d24c900db47a3fd9f5efad3b59e2
    if (row === undefined) return;
 diff --git a/src/components/PageJumpBar.vue b/src/components/PageJumpBar.vue
 new file mode 100644
-index 0000000000000000000000000000000000000000..91610420548baed78eff23f7c371780864cd8dab
+index 0000000..3b19704
 --- /dev/null
 +++ b/src/components/PageJumpBar.vue
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,107 @@
 +<template>
 +  <div
-+    class="page-jump-bar"
++    ref="strip"
++    class="page-jump-bar bg-background sticky z-10"
++    :class="isPhone ? 'top-14' : 'top-0'"
 +    role="navigation"
 +    :aria-label="$t('page_jump')"
 +  >
@@ -115,9 +118,12 @@ index 0000000000000000000000000000000000000000..91610420548baed78eff23f7c3717808
 + * The numbered strip that jumps a long playlist to a page of its items.
 + *
 + * One chip per page, labelled with the position of its first item (1, 51, 101, ...). It sits
-+ * in the listing header with the A-Z strip's look, and scrolls sideways when there are many.
++ * above the rows, stays in sight as they scroll, and scrolls sideways when there are many.
 + */
-+defineProps<{
++import { isPhoneSizedScreen } from "@/plugins/breakpoint";
++import { computed, useTemplateRef, watch } from "vue";
++
++const props = defineProps<{
 +  /** The offset each chip jumps to, from the top of the listing. */
 +  offsets: number[];
 +  /** The offset of the chip to mark as where the listing is, if any. */
@@ -129,6 +135,23 @@ index 0000000000000000000000000000000000000000..91610420548baed78eff23f7c3717808
 +const emit = defineEmits<{
 +  (e: "jump", offset: number): void;
 +}>();
++
++// a phone's detail pages keep a bar of this height (h-14) at the top
++const isPhone = computed(() => isPhoneSizedScreen());
++
++const strip = useTemplateRef<HTMLElement>("strip");
++watch(
++  () => props.active,
++  () => {
++    const el = strip.value;
++    const chip = el?.querySelector<HTMLElement>("[aria-current]");
++    if (el && chip) {
++      el.scrollLeft =
++        chip.offsetLeft - (el.clientWidth - chip.offsetWidth) / 2;
++    }
++  },
++  { flush: "post" },
++);
 +</script>
 +
 +<style scoped>
@@ -176,14 +199,14 @@ index 0000000000000000000000000000000000000000..91610420548baed78eff23f7c3717808
 +</style>
 diff --git a/src/helpers/page_jump.ts b/src/helpers/page_jump.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..252a3501a1e65772bdc5dce46bee82bb372d2234
+index 0000000..1113e9b
 --- /dev/null
 +++ b/src/helpers/page_jump.ts
 @@ -0,0 +1,45 @@
 +/** Helpers for the numbered strip that jumps a long playlist to a page of its items. */
 +
 +/** The sort keys a page number means anything under: the playlist's own order. */
-+export const POSITION_SORT_KEYS = ["position", "position_desc"];
++const POSITION_SORT_KEYS = ["position", "position_desc"];
 +
 +/**
 + * Return the offset each chip of the strip jumps to: one per page of the listing.
@@ -226,7 +249,7 @@ index 0000000000000000000000000000000000000000..252a3501a1e65772bdc5dce46bee82bb
 +  return total !== undefined && total > pageSize;
 +}
 diff --git a/src/plugins/api/index.ts b/src/plugins/api/index.ts
-index bf163905dbcfc02c80e6acccf45f7768b46fe488..c2fc35b001827ea087e79f8d69ebbf9f87528a1b 100644
+index bf16390..c2fc35b 100644
 --- a/src/plugins/api/index.ts
 +++ b/src/plugins/api/index.ts
 @@ -161,7 +161,7 @@ export interface LetterIndexFilters {
@@ -239,7 +262,7 @@ index bf163905dbcfc02c80e6acccf45f7768b46fe488..c2fc35b001827ea087e79f8d69ebbf9f
  }
  
 diff --git a/src/translations/en.json b/src/translations/en.json
-index 2bf6b198869db5ae21325c83a5143e758a9d9dc4..3c26a02cc1dae3528a112e13ac9669d5f226766e 100644
+index b625493..205cc98 100644
 --- a/src/translations/en.json
 +++ b/src/translations/en.json
 @@ -22,6 +22,7 @@
@@ -251,7 +274,7 @@ index 2bf6b198869db5ae21325c83a5143e758a9d9dc4..3c26a02cc1dae3528a112e13ac9669d5
      "appears_on": "Appears on",
      "artist": "Artist",
 diff --git a/src/views/PlaylistDetails.vue b/src/views/PlaylistDetails.vue
-index 0af622f8c9952d50273dafb5162859f1bef8ebf7..cf1d2baafc8c00c41ac2324cf0b44d08f515f384 100644
+index 0af622f..cf1d2ba 100644
 --- a/src/views/PlaylistDetails.vue
 +++ b/src/views/PlaylistDetails.vue
 @@ -45,6 +45,8 @@
@@ -265,12 +288,12 @@ index 0af622f8c9952d50273dafb5162859f1bef8ebf7..cf1d2baafc8c00c41ac2324cf0b44d08
              :reorderable="canReorder"
 diff --git a/tests/components/PageJumpBar.test.ts b/tests/components/PageJumpBar.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9f2c6c94c933db0793570f1d9307ed503bb095a
+index 0000000..64ca6bb
 --- /dev/null
 +++ b/tests/components/PageJumpBar.test.ts
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,62 @@
 +import { mount } from "@vue/test-utils";
-+import { beforeEach, describe, expect, it } from "vitest";
++import { beforeEach, describe, expect, it, vi } from "vitest";
 +import PageJumpBar from "@/components/PageJumpBar.vue";
 +import { i18n } from "@/plugins/i18n";
 +
@@ -303,6 +326,22 @@ index 0000000000000000000000000000000000000000..e9f2c6c94c933db0793570f1d9307ed5
 +    expect(wrapper.emitted("jump")).toEqual([[100]]);
 +  });
 +
++  it("scrolls the strip along with the active chip", async () => {
++    const wrapper = mount(PageJumpBar, {
++      props: { offsets: [0, 50, 100], active: 0 },
++      global: { plugins: [i18n] },
++    });
++    const strip = wrapper.element as HTMLElement;
++    const chip = wrapper.findAll("button")[2].element;
++    vi.spyOn(strip, "clientWidth", "get").mockReturnValue(200);
++    vi.spyOn(chip, "offsetLeft", "get").mockReturnValue(1000);
++    vi.spyOn(chip, "offsetWidth", "get").mockReturnValue(40);
++
++    await wrapper.setProps({ active: 100 });
++
++    expect(strip.scrollLeft).toBe(920);
++  });
++
 +  it("marks the active chip and greys the strip out while busy", () => {
 +    const wrapper = mount(PageJumpBar, {
 +      props: { offsets: [0, 50], active: 50, disabled: true },
@@ -317,7 +356,7 @@ index 0000000000000000000000000000000000000000..e9f2c6c94c933db0793570f1d9307ed5
 +});
 diff --git a/tests/helpers/page_jump.test.ts b/tests/helpers/page_jump.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..282e7f272b6123a1e63e0da262665cb821a84eb2
+index 0000000..282e7f2
 --- /dev/null
 +++ b/tests/helpers/page_jump.test.ts
 @@ -0,0 +1,49 @@

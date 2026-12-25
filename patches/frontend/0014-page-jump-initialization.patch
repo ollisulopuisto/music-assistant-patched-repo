@@ -1,10 +1,40 @@
 Initialize the numbered jump selector before its first watcher; exercise the rendered strip
+---
 
 diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
-index 687087752b98288a420b3bf651573ff94f14272e..6c8a6aa02e2a8baef423afa0694c161504ada239 100644
+index 6870877..92a3c3c 100644
 --- a/src/components/ItemsListing.vue
 +++ b/src/components/ItemsListing.vue
-@@ -1157,6 +1157,19 @@ const rowElement = function (index: number) {
+@@ -219,6 +219,14 @@
+       </Button>
+     </div>
+ 
++    <PageJumpBar
++      v-if="expanded && pageJumpShown"
++      ref="pageJumpBar"
++      :offsets="pageJumpChips"
++      :active="activePageOffset"
++      :disabled="loading"
++      @jump="jumpToPage"
++    />
+     <div
+       v-if="expanded"
+       ref="listContainer"
+@@ -469,13 +477,6 @@
+         </EmptyContent>
+       </Empty>
+ 
+-      <PageJumpBar
+-        v-if="pageJumpShown"
+-        :offsets="pageJumpChips"
+-        :active="activePageOffset"
+-        :disabled="loading"
+-        @jump="jumpToPage"
+-      />
+       <AlphabetIndexBar
+         v-if="showLetterBar"
+         ref="letterBar"
+@@ -1157,6 +1158,19 @@ const rowElement = function (index: number) {
    );
  };
  
@@ -24,7 +54,7 @@ index 687087752b98288a420b3bf651573ff94f14272e..6c8a6aa02e2a8baef423afa0694c1615
  const jumpBarVisible = computed(() => showLetterBar.value || pageJumpShown.value);
  const { topIndex } = useTopListingRow(scroller, listContainer, jumpBarVisible);
  const letterBar =
-@@ -1184,19 +1197,6 @@ const { jumpToRow, loadAllAbove } = useListingWindow({
+@@ -1184,25 +1198,21 @@ const { jumpToRow, loadAllAbove } = useListingWindow({
    listing: { baseOffset, loading, isDisposed, loadRow, loadPreviousPage },
  });
  
@@ -44,8 +74,24 @@ index 687087752b98288a420b3bf651573ff94f14272e..6c8a6aa02e2a8baef423afa0694c1615
  const activePageOffset = computed(() => {
    const row = topIndex.value ?? 0;
    return Math.floor((baseOffset.value + row) / props.limit) * props.limit;
+ });
++const pageJumpBar =
++  useTemplateRef<InstanceType<typeof PageJumpBar>>("pageJumpBar");
+ const jumpToPage = async (offset: number) => {
+-  if (!loading.value) await jumpToRow(offset);
++  if (loading.value) return;
++  await jumpToRow(offset);
++  // the strip stays at the top of the scroller, over the row just put there
++  const area = scroller();
++  const bar = pageJumpBar.value?.$el as HTMLElement | undefined;
++  if (!area || !bar) return;
++  area.scrollTop -=
++    bar.getBoundingClientRect().bottom - area.getBoundingClientRect().top;
+ };
+ 
+ const jumpToLetter = async function (label: string) {
 diff --git a/tests/components/ItemsListing.test.ts b/tests/components/ItemsListing.test.ts
-index 9b18a8a3b2ac312075e3eb992193ae2c19d162a3..d516a7ba6268fa1b1df19221a2b9ce772ea99aed 100644
+index 9b18a8a..452ca4e 100644
 --- a/tests/components/ItemsListing.test.ts
 +++ b/tests/components/ItemsListing.test.ts
 @@ -1,3 +1,4 @@
@@ -53,7 +99,7 @@ index 9b18a8a3b2ac312075e3eb992193ae2c19d162a3..d516a7ba6268fa1b1df19221a2b9ce77
  import ItemsListing from "@/components/ItemsListing.vue";
  import ListingSelectionBar from "@/components/ListingSelectionBar.vue";
  import LibrarySortControls from "@/components/LibrarySortControls.vue";
-@@ -4370,3 +4371,19 @@ describe("ItemsListing library toolbar", () => {
+@@ -4370,3 +4371,27 @@ describe("ItemsListing library toolbar", () => {
      expect(listing.find("empty-stub").exists()).toBe(true);
    });
  });
@@ -72,4 +118,12 @@ index 9b18a8a3b2ac312075e3eb992193ae2c19d162a3..d516a7ba6268fa1b1df19221a2b9ce77
 +  });
 +  await flushPromises();
 +  expect(listing.getComponent(PageJumpBar).props("offsets")).toEqual([0, 50, 100]);
++  // after the rows, every page that loads would push it further down
++  expect(
++    listing
++      .getComponent(PageJumpBar)
++      .element.compareDocumentPosition(
++        listing.get(".overflow-hidden").element,
++      ) & Node.DOCUMENT_POSITION_FOLLOWING,
++  ).toBeTruthy();
 +});

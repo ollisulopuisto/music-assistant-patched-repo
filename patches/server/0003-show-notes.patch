@@ -12,12 +12,13 @@ It knows them by the time the episodes are resolved, though, so look them up
 there - once per distinct podcast, alongside the name lookup that already
 works this way. The fetch behind it is cached for a day and a library sync
 fills that cache, so a folder of already-synced podcasts costs nothing.
+---
 
 diff --git a/music_assistant/providers/pocketcasts/__init__.py b/music_assistant/providers/pocketcasts/__init__.py
-index 9ab1a67cc1e9fc6d533d08e333519441bd9ca38e..3c2eea9ee5388856b17d169b562fd9a4cfd4034d 100644
+index 9d2d938..23d0fef 100644
 --- a/music_assistant/providers/pocketcasts/__init__.py
 +++ b/music_assistant/providers/pocketcasts/__init__.py
-@@ -822,15 +822,23 @@ class PocketCastsProvider(MusicProvider):
+@@ -824,15 +824,24 @@ class PocketCastsProvider(MusicProvider):
          # every remaining name costs a full-podcast fetch, so look them up once per podcast and
          # all at once: serialising them would stall the browse for as long as the folder is deep
          missing = list({uuid for _, uuid, name in resolved if not name})
@@ -39,15 +40,16 @@ index 9ab1a67cc1e9fc6d533d08e333519441bd9ca38e..3c2eea9ee5388856b17d169b562fd9a4
                  episode_data,
                  podcast_uuid,
 -                show_notes=None,
-+                show_notes=notes.get(podcast_uuid, {}).get(episode_data.get("uuid", "")),
++                # a podcast whose show notes could not be read has None for them
++                show_notes=(notes.get(podcast_uuid) or {}).get(episode_data.get("uuid", "")),
                  podcast_name=podcast_name or names.get(podcast_uuid, ""),
              ):
                  # these endpoints carry the playback status inline, so no extra lookup is needed
 diff --git a/tests/providers/pocketcasts/test_pocketcasts.py b/tests/providers/pocketcasts/test_pocketcasts.py
-index 995b96db0763a2928f50eb16f0acb620b5f30a95..3087260969fa11c61941f71db785bfdb87e56691 100644
+index 995b96d..0b57326 100644
 --- a/tests/providers/pocketcasts/test_pocketcasts.py
 +++ b/tests/providers/pocketcasts/test_pocketcasts.py
-@@ -864,3 +864,42 @@ async def test_stopping_early_leaves_the_episode_queued(
+@@ -864,3 +864,61 @@ async def test_stopping_early_leaves_the_episode_queued(
      client.remove_from_up_next.assert_not_awaited()
      client.mark_episode_played.assert_not_awaited()
      client.update_episode_progress.assert_awaited_once_with("podcast-1", "episode-1", 200)
@@ -71,6 +73,25 @@ index 995b96db0763a2928f50eb16f0acb620b5f30a95..3087260969fa11c61941f71db785bfdb
 +
 +    episodes = [item for item in items if isinstance(item, PodcastEpisode)]
 +    assert [episode.metadata.description for episode in episodes] == ["What this one is about"]
++
++
++async def test_special_folder_lists_a_podcast_whose_show_notes_fail(
++    provider: PocketCastsProvider, client: AsyncMock
++) -> None:
++    """Show notes are an extra: a podcast without them does not take the folder down."""
++    client.get_show_notes.side_effect = ProviderUnavailableError("no show notes")
++    client.get_starred_episodes.return_value = [
++        {
++            "uuid": "episode-1",
++            "title": "Episode 1",
++            "url": "https://example.com/ep1.mp3",
++            "podcast": {"uuid": "podcast-1", "title": "Podcast One"},
++        }
++    ]
++
++    items = await provider.browse("pocketcasts://starred")
++
++    assert [item.name for item in items if isinstance(item, PodcastEpisode)] == ["Episode 1"]
 +
 +
 +async def test_special_folder_reads_show_notes_once_per_podcast(

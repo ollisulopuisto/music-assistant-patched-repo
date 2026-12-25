@@ -8,120 +8,214 @@ The now-playing dashboard needs what the stream is (codec, sample rate, bit dept
 bitrate) and an artist portrait to show. Both go in the media's custom data: the format
 from the queue item's stream details, and the artist image through the image proxy.
 Helpers and their tests come first.
+---
 
-diff --git a/music_assistant/controllers/player_queues/controller.py b/music_assistant/controllers/player_queues/controller.py
-index 9049c2678e1aac940f42f19f4ffa144aef581fd0..137035919b98ec0ada5f2eaa228f1d9b0a3c7b59 100644
---- a/music_assistant/controllers/player_queues/controller.py
-+++ b/music_assistant/controllers/player_queues/controller.py
-@@ -119,6 +119,7 @@ from music_assistant.controllers.webserver.helpers.auth_middleware import (
- )
- from music_assistant.helpers.api import api_command
- from music_assistant.helpers.config_entries import PLAYBACK_TARGET_TYPES
-+from music_assistant.helpers.now_playing import artist_image, audio_format_summary
- from music_assistant.helpers.uri import parse_uri
- from music_assistant.models.music_provider import ProviderStreamLimitError
- from music_assistant.models.player import Player, PlayerMedia
-@@ -2341,9 +2342,16 @@ class PlayerQueuesController(
-             queue_session_id=queue_data.session_id,
-             custom_data={
-                 "original_uri": queue_item.uri,
-+                "audio_format": audio_format_summary(
-+                    queue_item.streamdetails.audio_format if queue_item.streamdetails else None
-+                ),
-             },
-         )
-         if media_item := queue_item.media_item:
-+            if (artist_img := artist_image(media_item)) is not None and media.custom_data:
-+                media.custom_data["artist_image_url"] = self.mass.metadata.get_image_url(
-+                    artist_img, size=512, image_format="jpeg", prefer_stream_server=True
-+                )
-             media.title = (
-                 f"{media_item.name} ({media_item.version})"
-                 if media_item.version
 diff --git a/music_assistant/helpers/now_playing.py b/music_assistant/helpers/now_playing.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f579c3e07c7097451474bf3cf838adbd899ddf6e
+index 0000000..51066b8
 --- /dev/null
 +++ b/music_assistant/helpers/now_playing.py
 @@ -0,0 +1,36 @@
-+"""Details the now-playing dashboard shows beyond the title and cover: stream format and artist image."""
++"""Details the now-playing dashboard shows beyond the title and cover."""
 +
 +from __future__ import annotations
 +
 +from typing import TYPE_CHECKING, Any
 +
 +if TYPE_CHECKING:
-+    from music_assistant_models.media_items import AudioFormat
++    from collections.abc import Callable
++
++    from music_assistant_models.media_items import MediaItemImage
++    from music_assistant_models.queue_item import QueueItem
 +
 +
-+def audio_format_summary(audio_format: AudioFormat | None) -> dict[str, Any] | None:
++def now_playing_details(
++    queue_item: QueueItem, image_url: Callable[[MediaItemImage], str | None]
++) -> dict[str, Any] | None:
 +    """
-+    Return the stream format as plain values the dashboard can show.
++    Return the stream format and the artist picture of a queue item, as far as they are known.
 +
-+    :param audio_format: The format the stream is delivered in, if it is known yet.
++    :param queue_item: The item that plays.
++    :param image_url: Returns the url a client loads an image from.
 +    """
-+    if audio_format is None:
-+        return None
-+    return {
-+        "content_type": audio_format.content_type.value,
-+        "sample_rate": audio_format.sample_rate,
-+        "bit_depth": audio_format.bit_depth,
-+        "bit_rate": audio_format.bit_rate,
-+    }
-+
-+
-+def artist_image(media_item: object) -> Any | None:
-+    """
-+    Return the image of the first artist of a media item that has one.
-+
-+    :param media_item: The track, album or other item being played.
-+    """
-+    for artist in getattr(media_item, "artists", None) or []:
-+        if (image := getattr(artist, "image", None)) is not None:
-+            return image
-+    return None
++    details: dict[str, Any] = {}
++    if queue_item.streamdetails:
++        audio_format = queue_item.streamdetails.audio_format
++        details["audio_format"] = {
++            "content_type": audio_format.content_type.value,
++            "sample_rate": audio_format.sample_rate,
++            "bit_depth": audio_format.bit_depth,
++            "bit_rate": audio_format.bit_rate,
++        }
++    for artist in getattr(queue_item.media_item, "artists", None) or ():
++        if image := getattr(artist, "image", None):
++            details["artist_image_url"] = image_url(image)
++            break
++    return details or None
+diff --git a/music_assistant/models/player.py b/music_assistant/models/player.py
+index 5723202..998e7f3 100644
+--- a/music_assistant/models/player.py
++++ b/music_assistant/models/player.py
+@@ -23,6 +23,7 @@ import builtins
+ import time
+ from contextlib import suppress
+ from dataclasses import dataclass, replace
++from functools import partial
+ from typing import TYPE_CHECKING, Any, TypeVar, final, overload
+ 
+ from music_assistant_models.config_entries import ConfigValueType
+@@ -76,6 +77,7 @@ from music_assistant.constants import (
+     PLAYER_CONTROL_PROTOCOL,
+     SETUP_REASON_PROVIDER_NOT_INSTALLED,
+ )
++from music_assistant.helpers.now_playing import now_playing_details
+ from music_assistant.helpers.player import get_default_player_icon
+ from music_assistant.models.player_inputs import (
+     absent_protocol_snapshot,
+@@ -2562,6 +2564,9 @@ class Player:
+                 snapshot.item_image_url,
+                 snapshot.media_item_image_url,
+             ) = self._shown_item_details(current_item)
++            snapshot.custom_data = now_playing_details(
++                current_item, partial(self.mass.metadata.get_image_url, size=512)
++            )
+ 
+     def _shown_item_details(
+         self, queue_item: QueueItem
+diff --git a/music_assistant/models/player_state.py b/music_assistant/models/player_state.py
+index 147ff97..0a51da6 100644
+--- a/music_assistant/models/player_state.py
++++ b/music_assistant/models/player_state.py
+@@ -10,7 +10,7 @@ as effects, for the caller to carry out.
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass, replace
+-from typing import TYPE_CHECKING
++from typing import TYPE_CHECKING, Any
+ 
+ from music_assistant_models.constants import PLAYER_CONTROL_NONE
+ from music_assistant_models.enums import (
+@@ -173,12 +173,14 @@ class QueueSnapshot:
+     :param item_image_url: Url of the image of the current queue item.
+     :param media_item_image_url: Url of the image of the media item it holds.
+     :param stream_metadata: What the stream of the current item plays, as shown.
++    :param custom_data: The stream format and artist picture of the current item.
+     """
+ 
+     queue: PlayerQueue
+     item_image_url: str | None = None
+     media_item_image_url: str | None = None
+     stream_metadata: StreamMetadata | None = None
++    custom_data: dict[str, Any] | None = None
+ 
+ 
+ @dataclass(slots=True, kw_only=True)
+@@ -1298,6 +1300,7 @@ def _queue_media(inputs: StateInputs, active_queue: QueueSnapshot) -> PlayerMedi
+         active_queue.media_item_image_url,
+     )
+     media.palette = _resolved_palette(inputs, media.image_url)
++    media.custom_data = active_queue.custom_data
+     return media
+ 
+ 
 diff --git a/tests/helpers/test_now_playing.py b/tests/helpers/test_now_playing.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d5cb88bd5a247f7b86d981ba24ccd0ecb4aaadd5
+index 0000000..53f32e0
 --- /dev/null
 +++ b/tests/helpers/test_now_playing.py
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,95 @@
 +"""Tests for the extra now-playing details the dashboard shows: stream format and artist image."""
 +
 +from __future__ import annotations
 +
-+from types import SimpleNamespace
++from typing import Any
++from unittest.mock import MagicMock
 +
-+from music_assistant_models.enums import ContentType
-+from music_assistant_models.media_items import AudioFormat
++import pytest
++from music_assistant_models.enums import ContentType, ImageType, MediaType
++from music_assistant_models.media_items import (
++    Artist,
++    AudioFormat,
++    MediaItemImage,
++    ProviderMapping,
++    Track,
++    UniqueList,
++)
++from music_assistant_models.queue_item import QueueItem
++from music_assistant_models.streamdetails import StreamDetails
 +
-+from music_assistant.helpers.now_playing import artist_image, audio_format_summary
++from music_assistant.models.player import Player
++from tests.common import MockProvider, attach_mock, mock_player_mass
 +
-+
-+def test_summary_carries_the_stream_format() -> None:
-+    """The dashboard needs codec, sample rate, bit depth and bitrate of the stream."""
-+    fmt = AudioFormat(content_type=ContentType.FLAC, sample_rate=96000, bit_depth=24, bit_rate=2300)
-+    assert audio_format_summary(fmt) == {
-+        "content_type": "flac",
-+        "sample_rate": 96000,
-+        "bit_depth": 24,
-+        "bit_rate": 2300,
-+    }
-+
-+
-+def test_summary_is_none_without_a_format() -> None:
-+    """No stream format known yet means nothing to show."""
-+    assert audio_format_summary(None) is None
-+
-+
-+def test_artist_image_is_the_first_artist_that_has_one() -> None:
-+    """A track's artist image comes from its first artist; an artist without one is skipped."""
-+    image = SimpleNamespace(path="https://example.test/a.jpg")
-+    artists = [SimpleNamespace(name="A", image=None), SimpleNamespace(name="B", image=image)]
-+    assert artist_image(SimpleNamespace(artists=artists)) is image
++PLAYER_ID = "player_1"
++FLAC = AudioFormat(content_type=ContentType.FLAC, sample_rate=96000, bit_depth=24, bit_rate=2300)
++FLAC_SHOWN = {"content_type": "flac", "sample_rate": 96000, "bit_depth": 24, "bit_rate": 2300}
 +
 +
-+def test_artist_image_is_none_without_artists() -> None:
-+    """Items with no artists (radio, podcasts) have no artist image."""
-+    assert artist_image(SimpleNamespace(artists=None)) is None
-+    assert artist_image(SimpleNamespace()) is None
++def _artist(name: str, image_path: str | None) -> Artist:
++    artist = Artist(item_id=name, provider="test", name=name, provider_mappings=_mappings(name))
++    if image_path:
++        artist.metadata.images = UniqueList(
++            [MediaItemImage(type=ImageType.THUMB, path=image_path, provider="test")]
++        )
++    return artist
++
++
++def _mappings(item_id: str) -> set[ProviderMapping]:
++    return {ProviderMapping(item_id=item_id, provider_domain="test", provider_instance="test")}
++
++
++def _playing(audio_format: AudioFormat | None, *artists: Artist) -> Player:
++    """Return a player whose queue plays a track by the given artists."""
++    track = Track(
++        item_id="1",
++        provider="test",
++        name="Track",
++        duration=100,
++        provider_mappings=_mappings("1"),
++        artists=UniqueList(artists),
++    )
++    queue_item = QueueItem(
++        queue_id=PLAYER_ID, queue_item_id="item1", name="Track", duration=100, media_item=track
++    )
++    if audio_format:
++        queue_item.streamdetails = StreamDetails(
++            provider="test", item_id="1", audio_format=audio_format, media_type=MediaType.TRACK
++        )
++    mass = mock_player_mass()
++    mass.streams.audio_analysis.shown_stream_metadata = MagicMock(return_value=None)
++    mass.metadata.get_image_url = MagicMock(side_effect=lambda image, **_: image.path)
++    queue = MagicMock(queue_id=PLAYER_ID, current_item=queue_item)
++    queue.elapsed_time = queue.elapsed_time_last_updated = 0
++    mass.player_queues.get = MagicMock(return_value=queue)
++    player, _ = attach_mock(MockProvider("test_provider", mass=mass), PLAYER_ID, "Player 1")
++    player.set_active_mass_source(PLAYER_ID)
++    return player
++
++
++@pytest.mark.parametrize(
++    ("audio_format", "artists", "shown"),
++    [
++        # the picture is the first artist's that has one
++        (
++            FLAC,
++            [("a", None), ("b", "b.jpg"), ("c", "c.jpg")],
++            {"audio_format": FLAC_SHOWN, "artist_image_url": "b.jpg"},
++        ),
++        (FLAC, [("a", None)], {"audio_format": FLAC_SHOWN}),
++        (None, [("a", "a.jpg")], {"artist_image_url": "a.jpg"}),
++        (None, [("a", None)], None),
++    ],
++)
++def test_clients_are_told_the_stream_format_and_the_artist_picture(
++    audio_format: AudioFormat | None,
++    artists: list[tuple[str, str | None]],
++    shown: dict[str, Any] | None,
++) -> None:
++    """The state a client gets of a playing player holds what the dashboard shows."""
++    player = _playing(audio_format, *(_artist(*artist) for artist in artists))
++
++    player.update_state(signal_event=False)
++
++    assert player.current_media is not None
++    assert player.current_media.to_dict()["custom_data"] == shown

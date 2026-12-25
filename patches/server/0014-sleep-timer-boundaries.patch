@@ -4,150 +4,340 @@ Date: Wed, 21 Oct 2026 17:47:26 +0000
 Subject: [PATCH] Sleep timer: stop at the end of a track, an album or a
  chapter
 
+Upstream stops at a set time, or at the end of an item or chapter. This adds the end of the
+album, and the last end that fits a listening budget. They use the timer of the first, set
+again whenever the queue changes, so skipping, seeking, another speed or a pause moves the
+stop with the music.
+
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_016bdM1DxXcha5BLMHxDaXkJ
+---
 
+diff --git a/music_assistant/controllers/player_queues/sleep_timer.py b/music_assistant/controllers/player_queues/sleep_timer.py
+index c5517d2..f9c5c75 100644
+--- a/music_assistant/controllers/player_queues/sleep_timer.py
++++ b/music_assistant/controllers/player_queues/sleep_timer.py
+@@ -78,6 +78,7 @@ class QueueSleepTimerMixin(_PlayerQueuesBase):
+         """Stop the queue once it reaches the point its sleep timer waits for."""
+         queue_id = queue.queue_id
+         queue_data = self._queue_data[queue_id]
++        self.mass.players.follow_boundary_sleep_timer(queue)
+         if (
+             new_state["state"] == PlaybackState.PLAYING
+             and prev_state["state"] != PlaybackState.PLAYING
 diff --git a/music_assistant/controllers/players/controller.py b/music_assistant/controllers/players/controller.py
-index 0ca1b6d0416f747663418eeeada1a8ff4468290e..21dbd7678f103175d0c1a5a04b590e079f6e575d 100644
+index 0ca1b6d..3a671a3 100644
 --- a/music_assistant/controllers/players/controller.py
 +++ b/music_assistant/controllers/players/controller.py
 @@ -102,6 +102,7 @@ class PlayerController(
      def __init__(self, mass: MusicAssistant) -> None:
          """Initialize core controller."""
          super().__init__(mass)
-+        self._boundary_sleep_targets = {}
++        self._boundary_sleep_timers = {}
          self._players: dict[str, Player] = {}
          # the registered protocol objects that are attached to their player, or held while
          # it is not known yet which player they belong to, by their id
 diff --git a/music_assistant/controllers/players/sleep_timer.py b/music_assistant/controllers/players/sleep_timer.py
-index 4b17f0c4c4a08450ec566579b5c01400af37a0db..a9d0c5bbd7bc6d62aa05323f6178e3113a2441fa 100644
+index 4b17f0c..89f779f 100644
 --- a/music_assistant/controllers/players/sleep_timer.py
 +++ b/music_assistant/controllers/players/sleep_timer.py
-@@ -10,20 +10,30 @@ PlayerController to add the sleep timer commands.
+@@ -9,21 +9,78 @@ PlayerController to add the sleep timer commands.
+ 
  from __future__ import annotations
  
++import math
  import time
-+from itertools import islice
-+from typing import TYPE_CHECKING, Literal
++from dataclasses import dataclass
++from itertools import islice, repeat
++from typing import TYPE_CHECKING, NamedTuple
  
  from music_assistant_models.auth import Scope
 -from music_assistant_models.enums import EventType, SleepTimerMode
-+from music_assistant_models.enums import EventType, PlaybackState, SleepTimerMode
++from music_assistant_models.enums import EventType, PlaybackState, RepeatMode, SleepTimerMode
  from music_assistant_models.errors import InvalidDataError
  
++from music_assistant.controllers.player_queues.constants import SLEEP_TIMER_NATURAL_END_MARGIN
  from music_assistant.helpers.api import api_command
-+from music_assistant.helpers.sleep_boundary import MODE_FIT, SleepTarget, pick_target, seconds_until, sleep_item_from
++from music_assistant.helpers.sleep_boundary import (
++    MODE_ALBUM_END,
++    MODE_FIT,
++    seconds_until_stop,
++    sleep_item_from,
++)
  from music_assistant.models.player import Player
  
  from .base import _PlayerControllerBase
  
 +if TYPE_CHECKING:
-+    from collections.abc import Iterator
++    from collections.abc import Iterable
 +
++    from music_assistant_models.player_queue import PlayerQueue
 +    from music_assistant_models.queue_item import QueueItem
++
++# how far (seconds) a boundary has to move before a timer is set anew: position reports jitter
++BOUNDARY_SLEEP_TIMER_JITTER = 2
++# the longest listening budget (seconds): one item on repeat is counted pass by pass
++MAX_FIT_BUDGET = 24 * 3600
++
++
++class _Played(NamedTuple):
++    """Where in which item of which playback session a queue was."""
++
++    session_id: str | None
++    item_id: str
++    position: float
++
++
++@dataclass
++class BoundarySleepTimer:
++    """A sleep timer that waits for the end of an album, or the last end within a time."""
++
++    queue_id: str
++    mode: str
++    # the time by which playback stops, whatever plays then
++    deadline: float | None = None
++    # playback is or was paused since the end was last timed, so the expiry says nothing
++    paused: bool = False
++    # what played when the end was last timed, and whether that end is the item's own
++    played: _Played | None = None
++    ends_with_item: bool = False
++
++
++def _expiry(seconds: float) -> float:
++    """Return the timestamp that many seconds from now."""
++    try:
++        # guard against absurd durations that overflow the float timestamp math
++        return time.time() + seconds
++    except OverflowError:
++        msg = "Sleep timer duration is too large to schedule"
++        raise InvalidDataError(msg) from None
 +
  
  class SleepTimerMixin(_PlayerControllerBase):
      """Mixin class providing the sleep timer for PlayerController."""
  
-+    _boundary_sleep_targets: dict[str, tuple[str, SleepTarget]]
++    _boundary_sleep_timers: dict[str, BoundarySleepTimer]
 +
      @api_command(
          "players/sleep_timer/get", required_scope=Scope.PLAYERS_READ, allow_impersonation=True
      )
-@@ -65,6 +75,7 @@ class SleepTimerMixin(_PlayerControllerBase):
+@@ -65,6 +122,7 @@ class SleepTimerMixin(_PlayerControllerBase):
              # nothing with an end plays
              expires_at = self.mass.player_queues.set_sleep_timer_target(player.player_id, mode)
              self.mass.cancel_timer(self._sleep_timer_task_id(player.player_id))
-+            self._boundary_sleep_targets.pop(player.player_id, None)
++            self._boundary_sleep_timers.pop(player.player_id, None)
              return expires_at
          if mode != SleepTimerMode.DURATION:
              msg = f"Unsupported sleep timer mode: {mode}"
-@@ -72,6 +83,56 @@ class SleepTimerMixin(_PlayerControllerBase):
+@@ -72,12 +130,161 @@ class SleepTimerMixin(_PlayerControllerBase):
          if seconds is None or seconds <= 0:
              msg = "Sleep timer duration must be greater than zero seconds"
              raise InvalidDataError(msg)
+-        try:
+-            # guard against absurd durations that overflow the float timestamp math
+-            expires_at = time.time() + seconds
+-        except OverflowError:
+-            msg = "Sleep timer duration is too large to schedule"
+-            raise InvalidDataError(msg) from None
 +        expires_at = self._arm_duration_sleep_timer(player, seconds)
-+        self._boundary_sleep_targets.pop(player.player_id, None)
++        self._boundary_sleep_timers.pop(player.player_id, None)
 +        return expires_at
 +
 +    @api_command(
 +        "players/sleep_timer/set_boundary",
-+        required_scope=Scope.PLAYERS_CONTROL, allow_impersonation=True,
++        required_scope=Scope.PLAYERS_CONTROL,
++        allow_impersonation=True,
 +    )
 +    def set_boundary_sleep_timer(
-+        self, player_id: str, boundary: Literal["album_end", "fit"], seconds: int | None = None
++        self, player_id: str, boundary: str, seconds: int | None = None
 +    ) -> float:
-+        """Stop at the end of the album or the last end that fits a listening budget."""
++        """
++        Stop at the end of the album, or at the last end within a listening budget.
++
++        Returns the estimated expiry timestamp, which follows a skip, a seek or a pause.
++
++        :param player_id: Player ID to set the timer for.
++        :param boundary: album_end, or fit for the last end of an item or chapter in time.
++        :param seconds: The listening budget, for fit.
++        """
++        if boundary not in (MODE_ALBUM_END, MODE_FIT):
++            raise InvalidDataError(f"Unsupported sleep timer boundary: {boundary}")
 +        player = self._get_sleep_timer_player(player_id)
-+        if boundary == MODE_FIT and (seconds is None or seconds <= 0):
-+            raise InvalidDataError("Fit sleep timer needs a positive listening budget")
++        deadline: float | None = None
++        if boundary == MODE_FIT:
++            if seconds is None or not 0 < seconds <= MAX_FIT_BUDGET:
++                raise InvalidDataError("Fit sleep timer needs a listening budget of up to a day")
++            deadline = _expiry(seconds)
 +        queue = self.get_active_queue(player)
-+        if queue is None or queue.ended or queue.state not in (
-+            PlaybackState.PLAYING, PlaybackState.PAUSED,
++        if (
++            queue is None
++            or queue.ended
++            or queue.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED)
 +        ):
 +            raise InvalidDataError("There is no active queue with an end to wait for")
-+        items = self._boundary_sleep_items(queue.queue_id, queue.current_index)
-+        elapsed = queue.corrected_elapsed_time
-+        speed = queue.playback_speed or 1.0
-+        try:
-+            target = pick_target(boundary, float(seconds or 0), map(sleep_item_from, items), elapsed, speed)
-+        except OverflowError:
-+            raise InvalidDataError("Sleep timer duration is too large to schedule") from None
-+        if target is None:
-+            if boundary == MODE_FIT:
-+                assert seconds is not None
-+                return self.set_sleep_timer(player_id, seconds) or 0.0
-+            raise InvalidDataError("There is no album to wait for the end of")
-+        delay = seconds_until(
-+            target, map(sleep_item_from, self._boundary_sleep_items(queue.queue_id, queue.current_index)),
-+            elapsed, speed,
++        timer = BoundarySleepTimer(
++            queue.queue_id, boundary, deadline, paused=queue.state == PlaybackState.PAUSED
 +        )
++        delay = self._boundary_sleep_delay(timer, queue)
 +        if delay is None:
-+            raise InvalidDataError("The selected end is no longer in the active queue")
++            if seconds is None or deadline is None:
++                raise InvalidDataError("There is no album to wait for the end of")
++            delay = seconds
 +        expires_at = self._arm_duration_sleep_timer(player, delay)
-+        self._boundary_sleep_targets[player.player_id] = (queue.queue_id, target)
++        self._boundary_sleep_timers[player.player_id] = timer
 +        return expires_at
 +
-+    def _boundary_sleep_items(self, queue_id: str, position: int | None) -> Iterator[QueueItem]:
-+        data = self.mass.player_queues.queue_data_or_none(queue_id)
-+        if data is None or position is None:
-+            return iter(())
-+        return islice(data.items, position, None)
++    def follow_boundary_sleep_timer(self, queue: PlayerQueue) -> None:
++        """
++        Time a sleep timer that waits for an end in the queue anew after the queue changed.
++
++        :param queue: The queue whose item, position or state changed.
++        """
++        timer = self._boundary_sleep_timers.get(queue.queue_id)
++        player = self.get_player(queue.queue_id)
++        if timer is None or player is None or player.sleep_timer_expires_at is None:
++            return
++        if queue.state != PlaybackState.PLAYING:
++            timer.paused = timer.paused or queue.state == PlaybackState.PAUSED
++            return
++        left = player.sleep_timer_expires_at - time.time()
++        if self._passed_boundary(timer, queue, left):
++            self._arm_duration_sleep_timer(player, 0)
++            return
++        timer.paused = False
++        delay = self._boundary_sleep_delay(timer, queue)
++        if delay is None and timer.deadline is not None:
++            delay = max(0.0, timer.deadline - time.time())
++        if delay is None:
++            # a skip to something without an album: stop at the end of what plays now
++            delay = self._boundary_sleep_delay(timer, queue, item_end=True)
++        if delay is None:
++            self._clear_sleep_timer(player)
++        elif abs(delay - left) >= BOUNDARY_SLEEP_TIMER_JITTER:
++            self._arm_duration_sleep_timer(player, delay)
++
++    def _passed_boundary(self, timer: BoundarySleepTimer, queue: PlayerQueue, left: float) -> bool:
++        """
++        Return whether playback went past the end a sleep timer waits for.
++
++        The next item can start well before the stated end, as a crossfade drops a quiet outro.
++
++        :param timer: The sleep timer that waits.
++        :param queue: The queue that plays.
++        :param left: Seconds until the timer expires.
++        """
++        now, before = self._playing(queue), timer.played
++        if now is None or before is None or timer.paused or not timer.ends_with_item:
++            return False
++        follows = self.mass.player_queues.get_next_item(queue.queue_id, before.item_id)
++        if follows is None or now.item_id != follows.queue_item_id:
++            # the user went elsewhere
++            return False
++        if now.item_id == before.item_id:
++            # on repeat an item follows itself, from the start
++            if now.position >= before.position - 1:
++                return False
++        elif now.session_id == before.session_id:
++            # a skip starts a new session, unless it is made on a device that holds the next item
++            return True
++        return max(left, now.position) <= SLEEP_TIMER_NATURAL_END_MARGIN
++
++    def _playing(self, queue: PlayerQueue) -> _Played | None:
++        """Return what the queue plays and where, None when it is empty."""
++        data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
++        if data is None or queue.current_index is None or queue.current_index >= len(data.items):
++            return None
++        return _Played(
++            data.session_id,
++            data.items[queue.current_index].queue_item_id,
++            queue.corrected_elapsed_time,
++        )
++
++    def _boundary_sleep_delay(
++        self, timer: BoundarySleepTimer, queue: PlayerQueue, item_end: bool = False
++    ) -> float | None:
++        """
++        Return the seconds until the end a sleep timer waits for, None when there is none.
++
++        Notes on the timer what plays now, and whether it is the item that ends there.
++
++        :param timer: The sleep timer to find the end for.
++        :param queue: The queue that plays.
++        :param item_end: Take the end of the playing item, whatever the timer waits for.
++        """
++        data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
++        timer.played = played = self._playing(queue)
++        timer.ends_with_item = False
++        if data is None or played is None or queue.current_index is None:
++            return None
++        mode = MODE_FIT if item_end else timer.mode
++        repeat_one = queue.repeat_mode == RepeatMode.ONE
++        only_current = item_end or (repeat_one and mode == MODE_ALBUM_END)
++        items: Iterable[QueueItem] = islice(
++            data.items, queue.current_index, queue.current_index + 1 if only_current else None
++        )
++        budget = math.inf
++        if timer.deadline is not None:
++            budget = timer.deadline - time.time()
++            if repeat_one:
++                items = (item for current in items for item in repeat(current))
++        speed = queue.playback_speed or 1.0
++        delay = seconds_until_stop(
++            mode, budget, map(sleep_item_from, items), played.position, speed
++        )
++        duration = data.items[queue.current_index].duration
++        if delay is not None and duration:
++            # half a second for the rounding of the two
++            timer.ends_with_item = delay * speed <= duration - played.position + 0.5
++        return delay
 +
 +    def _arm_duration_sleep_timer(self, player: Player, seconds: float) -> float:
 +        """Schedule a stop, without changing the boundary selection on a recheck."""
-         try:
-             # guard against absurd durations that overflow the float timestamp math
-             expires_at = time.time() + seconds
-@@ -147,6 +208,7 @@ class SleepTimerMixin(_PlayerControllerBase):
++        expires_at = _expiry(seconds)
+         self.mass.player_queues.drop_sleep_timer_target(player.player_id)
+         player.set_sleep_timer(SleepTimerMode.DURATION, expires_at)
+         self._signal_sleep_timer_updated(player, expires_at)
+@@ -147,6 +354,7 @@ class SleepTimerMixin(_PlayerControllerBase):
          :param player: Player to clear the timer for.
          """
          self.mass.cancel_timer(self._sleep_timer_task_id(player.player_id))
-+        self._boundary_sleep_targets.pop(player.player_id, None)
++        self._boundary_sleep_timers.pop(player.player_id, None)
          self.mass.player_queues.drop_sleep_timer_target(player.player_id)
          self.reset_sleep_timer(player)
  
-@@ -159,6 +221,24 @@ class SleepTimerMixin(_PlayerControllerBase):
+@@ -159,6 +367,37 @@ class SleepTimerMixin(_PlayerControllerBase):
          player = self.get_player(player_id)
          if player is None or player.sleep_timer_expires_at is None:
              return
-+        if saved := self._boundary_sleep_targets.get(player_id):
-+            queue_id, target = saved
++        if timer := self._boundary_sleep_timers.get(player_id):
 +            queue = self.get_active_queue(player)
-+            if queue is None or queue.queue_id != queue_id or queue.ended:
++            if queue is None or queue.queue_id != timer.queue_id or queue.ended:
 +                self._clear_sleep_timer(player)
 +                return
-+            if queue.state == PlaybackState.PAUSED:
-+                self.mass.call_later(5, self._handle_sleep_timer_expired, player_id,
-+                                     task_id=self._sleep_timer_task_id(player_id))
-+                return
-+            if queue.state == PlaybackState.PLAYING:
-+                left = seconds_until(
-+                    target, map(sleep_item_from, self._boundary_sleep_items(queue_id, queue.current_index)),
-+                    queue.corrected_elapsed_time, queue.playback_speed or 1.0,
++            in_time = timer.deadline is None or time.time() < timer.deadline
++            data = self.mass.player_queues.queue_data_or_none(queue.queue_id)
++            loading = data is not None and (
++                data.transitioning or data.announcement_position is not None
++            )
++            if in_time and (loading or queue.state == PlaybackState.PAUSED):
++                # nothing to time yet: the queue reports where it is once it plays
++                timer.paused = timer.paused or not loading
++                self.mass.call_later(
++                    1 if loading else 5,
++                    self._handle_sleep_timer_expired,
++                    player_id,
++                    task_id=self._sleep_timer_task_id(player_id),
 +                )
++                return
++            if (
++                queue.state == PlaybackState.PLAYING
++                and in_time
++                and not self._passed_boundary(timer, queue, 0)
++            ):
++                # the position may lag a little behind the clock, or have been moved back
++                left = self._boundary_sleep_delay(timer, queue)
 +                if left is not None and left > 0.5:
++                    timer.paused = False
 +                    self._arm_duration_sleep_timer(player, left)
 +                    return
          self._clear_sleep_timer(player)
@@ -155,21 +345,24 @@ index 4b17f0c4c4a08450ec566579b5c01400af37a0db..a9d0c5bbd7bc6d62aa05323f6178e311
              await self.cmd_stop(player_id)
 diff --git a/music_assistant/helpers/sleep_boundary.py b/music_assistant/helpers/sleep_boundary.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b46059a080e598d8f80a5e1439f671bb249cf39e
+index 0000000..082af28
 --- /dev/null
 +++ b/music_assistant/helpers/sleep_boundary.py
-@@ -0,0 +1,140 @@
-+"""Find the point where a sleep timer should stop: the end of a track, an album or a chapter."""
+@@ -0,0 +1,111 @@
++"""Time a sleep timer that stops at the end of an album, or at the last end within a time."""
 +
 +from __future__ import annotations
 +
 +import math
 +from collections.abc import Iterable, Iterator
 +from dataclasses import dataclass
-+from typing import Any
++from typing import TYPE_CHECKING, Any
 +
-+# modes that stop at a boundary in the queue instead of after a fixed delay
-+MODE_TRACK_END = "track_end"
++from music_assistant.helpers.compare import compare_item_ids
++
++if TYPE_CHECKING:
++    from music_assistant_models.media_items import Album, ItemMapping
++
 +MODE_ALBUM_END = "album_end"
 +MODE_FIT = "fit"
 +
@@ -178,19 +371,10 @@ index 0000000000000000000000000000000000000000..b46059a080e598d8f80a5e1439f671bb
 +class SleepItem:
 +    """What the sleep timer needs to know about one queue item."""
 +
-+    item_id: str
 +    duration: float | None
-+    album: str | None
++    album: Album | ItemMapping | None
 +    # positions (seconds into the item) where a chapter ends, in order
 +    chapter_ends: tuple[float, ...] = ()
-+
-+
-+@dataclass(frozen=True)
-+class SleepTarget:
-+    """A point in the queue to stop at."""
-+
-+    item_id: str
-+    position: float
 +
 +
 +def sleep_item_from(queue_item: Any) -> SleepItem:
@@ -201,8 +385,7 @@ index 0000000000000000000000000000000000000000..b46059a080e598d8f80a5e1439f671bb
 +    """
 +    media_item = queue_item.media_item
 +    duration = float(queue_item.duration) if queue_item.duration else None
-+    album_obj = getattr(media_item, "album", None)
-+    album = getattr(album_obj, "uri", None) if album_obj else None
++    album = getattr(media_item, "album", None)
 +    chapters = getattr(getattr(media_item, "metadata", None), "chapters", None) or []
 +    ordered = sorted(chapters, key=lambda chapter: chapter.start)
 +    ends: list[float] = []
@@ -214,195 +397,505 @@ index 0000000000000000000000000000000000000000..b46059a080e598d8f80a5e1439f671bb
 +            end = duration
 +        if end:
 +            ends.append(float(end))
-+    return SleepItem(queue_item.queue_item_id, duration, album, tuple(ends))
++    return SleepItem(duration, album, tuple(ends))
 +
 +
-+def _boundaries(
-+    items: Iterable[SleepItem], elapsed: float, limit: float = math.inf
-+) -> Iterator[tuple[SleepItem, float, float]]:
-+    """
-+    Yield the places playback could stop, as (item, position, media seconds from now).
-+
-+    Reads the queue lazily and stops at the first item whose length is unknown, since nothing
-+    after it can be timed, or once the places lie further away than limit.
-+    """
-+    before = 0.0  # media seconds from now up to the start of the current item
-+    for index, item in enumerate(items):
-+        if item.duration is None:
-+            return
-+        start = elapsed if index == 0 else 0.0
-+        for position in (*item.chapter_ends, item.duration):
-+            if position > start:
-+                offset = before + position - start
-+                if offset > limit:
-+                    return
-+                yield item, position, offset
-+        before += item.duration - start
-+
-+
-+def pick_target(
++def seconds_until_stop(
 +    mode: str, budget: float, items: Iterable[SleepItem], elapsed: float, speed: float
-+) -> SleepTarget | None:
++) -> float | None:
 +    """
-+    Choose where to stop, or None when the mode finds no such place.
++    Return the wall-clock seconds until the point to stop at, None when there is no such point.
 +
 +    The queue is read only as far as the mode needs.
 +
-+    :param mode: track_end, album_end or fit.
++    :param mode: album_end or fit.
 +    :param budget: For fit, the wall-clock seconds the stop must come within.
 +    :param items: The queue from the playing item onwards.
 +    :param elapsed: Seconds played of the first item.
 +    :param speed: Playback speed; media seconds pass this many times faster than the clock.
 +    """
-+    if mode == MODE_TRACK_END:
-+        first = next(_boundaries(items, elapsed), None)
-+        return SleepTarget(first[0].item_id, first[1]) if first else None
 +    if mode == MODE_ALBUM_END:
-+        last: SleepItem | None = None
-+        album: str | None = None
-+        for index, item in enumerate(items):
-+            if index == 0:
-+                album = item.album
-+                if album is None:
-+                    return None
-+            if item.album != album or item.duration is None:
-+                break
-+            last = item
-+        if last is None or last.duration is None:
-+            return None
-+        return SleepTarget(last.item_id, last.duration)
-+    if mode == MODE_FIT:
-+        fitting = None
-+        for fitting in _boundaries(items, elapsed, budget * speed):  # noqa: B007
++        media_seconds = _album_end(items, elapsed)
++    else:
++        media_seconds = None
++        for media_seconds in _ends(items, elapsed, budget * speed):  # noqa: B007
 +            pass
-+        return SleepTarget(fitting[0].item_id, fitting[1]) if fitting else None
-+    return None
++    return None if media_seconds is None else media_seconds / speed
 +
 +
-+def seconds_until(
-+    target: SleepTarget, items: Iterable[SleepItem], elapsed: float, speed: float
-+) -> float | None:
-+    """
-+    Return the wall-clock seconds until the target is reached, or None if it cannot be timed.
-+
-+    :param target: The point to stop at.
-+    :param items: The queue from the playing item onwards.
-+    :param elapsed: Seconds played of the first item.
-+    :param speed: Playback speed.
-+    """
-+    before = 0.0
++def _album_end(items: Iterable[SleepItem], elapsed: float) -> float | None:
++    """Return the media seconds left of the run of items of the album that plays now."""
++    left: float | None = None
++    album: Album | ItemMapping | None = None
 +    for index, item in enumerate(items):
-+        start = elapsed if index == 0 else 0.0
-+        if item.item_id == target.item_id:
-+            return max(0.0, before + target.position - start) / speed
++        if index == 0:
++            album = item.album
++        # an item gets its library album once it is loaded, the ones after it still have the
++        # provider's, so the two are compared by what they map to
++        if (
++            album is None
++            or item.album is None
++            or item.duration is None
++            or not compare_item_ids(album, item.album)
++        ):
++            break
++        left = max(0.0, item.duration - elapsed) if left is None else left + item.duration
++    return left
++
++
++def _ends(items: Iterable[SleepItem], elapsed: float, limit: float = math.inf) -> Iterator[float]:
++    """
++    Yield the media seconds until each end of a chapter or item, up to the limit.
++
++    Reads the queue lazily and stops at the first item whose length is unknown, since nothing
++    after it can be timed.
++    """
++    before = -elapsed  # media seconds from now up to the start of the item
++    for item in items:
 +        if item.duration is None:
-+            return None
-+        before += item.duration - start
-+    return None
++            return
++        for position in (*item.chapter_ends, item.duration):
++            if before + position > limit:
++                return
++            if before + position > 0:
++                yield before + position
++        before += item.duration
+diff --git a/tests/controllers/players/test_boundary_sleep_timer.py b/tests/controllers/players/test_boundary_sleep_timer.py
+new file mode 100644
+index 0000000..a6f228d
+--- /dev/null
++++ b/tests/controllers/players/test_boundary_sleep_timer.py
+@@ -0,0 +1,341 @@
++"""Tests for the sleep timers that stop at the end of an album or at the last end in time."""
++
++from __future__ import annotations
++
++from collections.abc import Iterator
++from types import SimpleNamespace
++from typing import Any, cast
++from unittest.mock import AsyncMock, MagicMock, patch
++
++import pytest
++from music_assistant_models.enums import PlaybackState, RepeatMode
++from music_assistant_models.errors import InvalidDataError
++
++from music_assistant.helpers.api import APICommandHandler, parse_arguments
++from tests.common import grouping_player_controller
++
++HOUR = 3600
++
++
++def _tracks(*specs: tuple[str | None, int]) -> list[Any]:
++    return [
++        SimpleNamespace(
++            queue_item_id=f"{album}-{duration}-{index}",
++            duration=duration,
++            media_item=SimpleNamespace(
++                album=SimpleNamespace(item_id=album, provider="test") if album else None,
++                metadata=None,
++            ),
++        )
++        for index, (album, duration) in enumerate(specs)
++    ]
++
++
++class Playback:
++    """A queue that plays its items against a clock of its own, with the timers that hang on it."""
++
++    def __init__(self, items: list[Any]) -> None:
++        """Start playing the first item."""
++        self.now = 1000.0
++        self.items = items
++        self.stopped_at: float | None = None
++        # how long before its stated end a track gives way to the next, as a crossfade makes it
++        self.early = 0
++        self.queue = SimpleNamespace(
++            queue_id="player_1",
++            current_index=0,
++            corrected_elapsed_time=0.0,
++            playback_speed=1.0,
++            repeat_mode=RepeatMode.OFF,
++            ended=False,
++            state=PlaybackState.PLAYING,
++        )
++        self._timer: tuple[float, Any, tuple[Any, ...]] | None = None
++        self.controller = grouping_player_controller("player_1")
++        self.player = self.controller._players["player_1"]
++        mass = cast("MagicMock", self.controller.mass)
++        self.data = SimpleNamespace(
++            items=items, session_id="session-0", transitioning=False, announcement_position=None
++        )
++        mass.player_queues.get_next_item.side_effect = self._next_item
++        mass.player_queues.queue_data_or_none.return_value = self.data
++        mass.call_later.side_effect = self._call_later
++        self.controller.cmd_stop = AsyncMock(side_effect=self._stop)  # type: ignore[method-assign]
++        self.controller.get_active_queue = lambda _player: self.queue  # type: ignore[assignment,method-assign,return-value]
++
++    def _call_later(self, delay: float, target: Any, *args: Any, task_id: str) -> None:
++        self._timer = (self.now + delay, target, args)
++
++    def _next_item(self, _queue_id: str, item_id: str) -> Any:
++        index = next(i for i, item in enumerate(self.items) if item.queue_item_id == item_id)
++        if self.queue.repeat_mode != RepeatMode.ONE:
++            index += 1
++        if self.queue.repeat_mode == RepeatMode.ALL:
++            index %= len(self.items)
++        return self.items[index] if index < len(self.items) else None
++
++    async def _stop(self, _player_id: str) -> None:
++        self.stopped_at = self.now - 1000
++
++    def skip_to(self, index: int, position: float = 0.0, on_device: bool = False) -> None:
++        """Play another item, or another position, as the user picks it."""
++        self.queue.current_index = index
++        self.queue.corrected_elapsed_time = position
++        if not on_device:
++            self.data.session_id += "'"
++        if not self.data.transitioning:
++            self._changed()
++
++    def set_state(self, state: PlaybackState) -> None:
++        """Pause or resume."""
++        self.queue.state = state
++        self._changed()
++
++    def _changed(self) -> None:
++        self.controller.follow_boundary_sleep_timer(self.queue)  # type: ignore[arg-type]
++
++    async def run(self, seconds: int) -> None:
++        """Let the clock run, until playback stops."""
++        for _ in range(seconds):
++            if self.stopped_at is not None:
++                return
++            self.now += 1
++            if self.queue.state == PlaybackState.PLAYING:
++                self.queue.corrected_elapsed_time += 1
++                length = self.items[self.queue.current_index].duration - self.early
++                if self.queue.corrected_elapsed_time >= length:
++                    self.queue.corrected_elapsed_time = 0.0
++                    if self.queue.repeat_mode != RepeatMode.ONE:
++                        self.queue.current_index += 1
++                    if self.queue.repeat_mode == RepeatMode.ALL:
++                        self.queue.current_index %= len(self.items)
++                if not self.data.transitioning and self.data.announcement_position is None:
++                    self._changed()
++            if self._timer and self._timer[0] <= self.now:
++                _, target, args = self._timer
++                self._timer = None
++                await target(*args)
++
++
++@pytest.fixture
++def playback() -> Iterator[Playback]:
++    """Play an album of three tracks, then one of six, with one more track after them."""
++    playing = Playback(_tracks(*[("a", 240)] * 3, *[("b", 240)] * 6, ("c", 240)))
++    with patch("music_assistant.controllers.players.sleep_timer.time") as clock:
++        clock.time = lambda: playing.now
++        yield playing
++
++
++def test_the_command_takes_its_arguments_from_a_client(playback: Playback) -> None:
++    """A client sends the boundary as text; the argument parser has to accept it."""
++    handler = APICommandHandler.parse(
++        "players/sleep_timer/set_boundary", playback.controller.set_boundary_sleep_timer
++    )
++    args = parse_arguments(
++        handler.signature, handler.type_hints, {"player_id": "player_1", "boundary": "album_end"}
++    )
++    assert handler.target(**args) == playback.player.sleep_timer_expires_at
++
++
++def test_an_unknown_boundary_is_refused(playback: Playback) -> None:
++    """Anything but the end of the album and a listening budget is an error."""
++    with pytest.raises(InvalidDataError):
++        playback.controller.set_boundary_sleep_timer("player_1", "chapter")
++
++
++async def test_album_end_stops_where_the_album_ends(playback: Playback) -> None:
++    """Untouched, the album plays to its end."""
++    expires_at = playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    assert playback.player.sleep_timer_expires_at == expires_at == 1000 + 3 * 240
++    await playback.run(HOUR)
++    assert playback.stopped_at == 3 * 240
++    assert playback.player.sleep_timer_expires_at is None
++
++
++@pytest.mark.parametrize("early", [3, 10])
++async def test_album_end_stops_where_a_fade_ends_the_album_early(
++    playback: Playback, early: int
++) -> None:
++    """A crossfade drops the quiet end of a track, so the next one starts ahead of time."""
++    playback.early = early
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(HOUR)
++    assert playback.stopped_at == 3 * (240 - early)
++
++
++async def test_fit_stops_between_tracks_that_fades_end_early(playback: Playback) -> None:
++    """The stop is where the last track gives way, not some way into the next."""
++    playback.early = 6
++    playback.controller.set_boundary_sleep_timer("player_1", "fit", 1000)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 4 * 234
++
++
++async def test_album_end_plays_on_after_a_rewind_in_its_last_seconds(playback: Playback) -> None:
++    """The end is as far away as the rewind made it."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(716)
++    playback.skip_to(2, 206)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 716 + 34
++
++
++async def test_album_end_plays_on_after_a_step_back_on_the_device(playback: Playback) -> None:
++    """The item before the last one is not what follows the end."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(600)
++    playback.skip_to(1, on_device=True)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 600 + 2 * 240
++
++
++async def test_album_end_plays_on_when_the_queue_repeats_and_its_last_track_restarts(
++    playback: Playback,
++) -> None:
++    """On repeat, the last track of many still leads into another one, not into itself."""
++    playback.queue.repeat_mode = RepeatMode.ALL
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(717)
++    playback.skip_to(2)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 717 + 240
++
++
++async def test_album_end_does_not_hold_back_another_album_picked_at_the_end(
++    playback: Playback,
++) -> None:
++    """What the user picks seconds before the stop plays."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(717)
++    playback.skip_to(4)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 717 + 5 * 240
++
++
++async def test_album_end_waits_out_an_announcement(playback: Playback) -> None:
++    """The queue is held while the announcement plays, and shows as playing."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(710)
++    playback.data.announcement_position = 230.0
++    await playback.run(20)
++    assert playback.stopped_at is None
++    playback.data.announcement_position = None
++    playback.skip_to(2, 230.0)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 730 + 10
++
++
++async def test_album_end_waits_for_a_rewind_that_loads_slowly(playback: Playback) -> None:
++    """The queue reports nothing while it loads the new position."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(717)
++    playback.data.transitioning = True
++    playback.queue.corrected_elapsed_time = 206
++    playback.queue.state = PlaybackState.IDLE
++    await playback.run(8)
++    playback.queue.state = PlaybackState.PLAYING
++    playback.data.transitioning = False
++    await playback.run(HOUR)
++    assert playback.stopped_at == 725 + 34
++
++
++async def test_album_end_set_while_paused(playback: Playback) -> None:
++    """Resumed just before the stop was first due, all that is left still plays."""
++    playback.queue.current_index = 2
++    playback.queue.state = PlaybackState.PAUSED
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(237)
++    playback.set_state(PlaybackState.PLAYING)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 237 + 240
++
++
++async def test_another_album_picked_during_a_long_pause_plays(playback: Playback) -> None:
++    """The time that passed in the pause says nothing about where playback is."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(490)
++    playback.set_state(PlaybackState.PAUSED)
++    await playback.run(HOUR)
++    playback.queue.state = PlaybackState.PLAYING
++    playback.skip_to(3)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 490 + HOUR + 6 * 240
++
++
++async def test_album_end_comes_sooner_after_a_skip(playback: Playback) -> None:
++    """Skipping two tracks moves the stop to the new end, not into the next album."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(30)
++    playback.skip_to(2)
++    assert playback.player.sleep_timer_expires_at == 1000 + 30 + 240
++    await playback.run(HOUR)
++    assert playback.stopped_at == 30 + 240
++
++
++async def test_album_end_follows_to_the_album_the_user_starts(playback: Playback) -> None:
++    """The album that plays is the one that counts."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(30)
++    playback.skip_to(3)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 30 + 6 * 240
++
++
++async def test_album_end_waits_out_a_pause(playback: Playback) -> None:
++    """A pause longer than the rest of the album does not use the timer up."""
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(30)
++    playback.set_state(PlaybackState.PAUSED)
++    await playback.run(HOUR)
++    assert playback.stopped_at is None
++    playback.set_state(PlaybackState.PLAYING)
++    await playback.run(HOUR)
++    assert playback.stopped_at == HOUR + 3 * 240
++
++
++async def test_album_end_does_not_wait_for_an_end_that_repeat_keeps_away(
++    playback: Playback,
++) -> None:
++    """With one track on repeat, its own end is the end."""
++    playback.queue.repeat_mode = RepeatMode.ONE
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(HOUR)
++    assert playback.stopped_at == 240
++
++
++async def test_a_skip_to_something_without_an_album_stops_at_its_end(playback: Playback) -> None:
++    """An episode or a radio show picked meanwhile has no album to wait for."""
++    playback.items[3:] = _tracks((None, 900), ("b", 240))
++    playback.controller.set_boundary_sleep_timer("player_1", "album_end")
++    await playback.run(30)
++    playback.skip_to(3)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 30 + 900
++
++
++@pytest.mark.parametrize("repeat_mode", [RepeatMode.OFF, RepeatMode.ONE])
++async def test_fit_stops_at_the_last_end_in_time(
++    playback: Playback, repeat_mode: RepeatMode
++) -> None:
++    """Fifteen minutes hold three tracks of four, one track on repeat included."""
++    playback.queue.repeat_mode = repeat_mode
++    playback.controller.set_boundary_sleep_timer("player_1", "fit", 900)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 720
++
++
++@pytest.mark.parametrize("seconds", [None, 0, 24 * HOUR + 1])
++def test_fit_needs_a_sensible_budget(playback: Playback, seconds: int | None) -> None:
++    """One track on repeat is counted pass by pass, so a budget has to end somewhere."""
++    with pytest.raises(InvalidDataError):
++        playback.controller.set_boundary_sleep_timer("player_1", "fit", seconds)
++
++
++async def test_fit_never_runs_past_its_budget(playback: Playback) -> None:
++    """A track picked late that ends after the budget is cut off at the budget."""
++    playback.items[3:] = _tracks(("b", 3000))
++    playback.controller.set_boundary_sleep_timer("player_1", "fit", 900)
++    await playback.run(30)
++    playback.skip_to(3)
++    await playback.run(HOUR)
++    assert playback.stopped_at == 900
 diff --git a/tests/helpers/test_sleep_boundary.py b/tests/helpers/test_sleep_boundary.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..46b585ad08cb9b15b481ca14cdf2a3d26d2a8c5c
+index 0000000..0c1147d
 --- /dev/null
 +++ b/tests/helpers/test_sleep_boundary.py
-@@ -0,0 +1,155 @@
-+"""Tests for finding where a sleep timer should stop: at the end of a track, album or chapter."""
+@@ -0,0 +1,126 @@
++"""Tests for timing a sleep timer that stops at the end of an album or the last end in time."""
 +
 +from __future__ import annotations
 +
 +from collections.abc import Iterator
 +from types import SimpleNamespace
 +
-+from music_assistant.helpers.sleep_boundary import (
-+    SleepItem,
-+    SleepTarget,
-+    pick_target,
-+    seconds_until,
-+    sleep_item_from,
-+)
++import pytest
++from music_assistant_models.enums import MediaType
++from music_assistant_models.media_items import Album, ItemMapping, ProviderMapping
++
++from music_assistant.helpers.sleep_boundary import SleepItem, seconds_until_stop, sleep_item_from
++
++
++def _album(item_id: str) -> ItemMapping:
++    return ItemMapping(
++        media_type=MediaType.ALBUM, item_id=item_id, provider="spotify--1", name=item_id
++    )
 +
 +
 +def _tracks(*durations: float, album: str | None = "a") -> list[SleepItem]:
-+    return [SleepItem(f"i{n}", d, album) for n, d in enumerate(durations)]
-+
-+
-+def test_track_end_is_the_end_of_the_playing_track() -> None:
-+    """Stopping at the end of this track means the end of the first item."""
-+    items = _tracks(200, 180)
-+    assert pick_target("track_end", 0, items, 50, 1.0) == SleepTarget("i0", 200)
-+    assert seconds_until(SleepTarget("i0", 200), items, 50, 1.0) == 150
-+
-+
-+def test_track_end_inside_a_book_is_the_end_of_the_chapter() -> None:
-+    """An audiobook is one item; the end of the playing chapter is what counts."""
-+    book = SleepItem("book", 36000, None, chapter_ends=(600, 1500, 2100))
-+    assert pick_target("track_end", 0, [book], 700, 1.0) == SleepTarget("book", 1500)
-+    assert seconds_until(SleepTarget("book", 1500), [book], 700, 1.0) == 800
++    return [SleepItem(duration, _album(album) if album else None) for duration in durations]
 +
 +
 +def test_album_end_is_the_end_of_the_last_track_of_the_same_album() -> None:
 +    """The run stops where the queue leaves the album."""
-+    items = [
-+        SleepItem("t1", 100, "x"),
-+        SleepItem("t2", 120, "x"),
-+        SleepItem("t3", 140, "x"),
-+        SleepItem("t4", 90, "y"),
-+    ]
-+    target = pick_target("album_end", 0, items, 40, 1.0)
-+    assert target == SleepTarget("t3", 140)
-+    assert seconds_until(target, items, 40, 1.0) == 60 + 120 + 140
++    items = [*_tracks(100, 120, 140), *_tracks(90, album="b")]
++    assert seconds_until_stop("album_end", 0, items, 40, 1.0) == 60 + 120 + 140
++
++
++def test_an_album_is_the_same_in_the_library_and_at_its_provider() -> None:
++    """The queue swaps in the library's album when it loads an item; the rest keep their own."""
++    library_album = Album(
++        item_id="7",
++        provider="library",
++        name="a",
++        provider_mappings={
++            ProviderMapping(item_id="a", provider_domain="spotify", provider_instance="spotify--1")
++        },
++    )
++    items = [SleepItem(100, library_album), *_tracks(120, 140), *_tracks(90, album="b")]
++    assert seconds_until_stop("album_end", 0, items, 0, 1.0) == 100 + 120 + 140
 +
 +
 +def test_album_end_needs_an_album() -> None:
 +    """A radio stream or a book has no album to run to the end of."""
-+    assert pick_target("album_end", 0, _tracks(100, album=None), 0, 1.0) is None
++    assert seconds_until_stop("album_end", 0, _tracks(100, album=None), 0, 1.0) is None
 +
 +
 +def test_fit_takes_the_latest_track_end_inside_the_budget() -> None:
 +    """Thirty minutes of four-minute tracks end after seven tracks, not at the thirty mark."""
-+    items = _tracks(*[240] * 10)
-+    target = pick_target("fit", 30 * 60, items, 0, 1.0)
-+    assert target == SleepTarget("i6", 240)
-+    assert seconds_until(target, items, 0, 1.0) == 7 * 240
++    assert seconds_until_stop("fit", 30 * 60, _tracks(*[240] * 10), 0, 1.0) == 7 * 240
 +
 +
 +def test_fit_counts_only_what_is_left_of_the_playing_track() -> None:
 +    """Time already played of the first track does not eat the budget."""
-+    items = _tracks(240, 240, 240)
-+    target = pick_target("fit", 500, items, 200, 1.0)
-+    assert target == SleepTarget("i1", 240)
++    assert seconds_until_stop("fit", 500, _tracks(240, 240, 240), 200, 1.0) == 40 + 240
 +
 +
-+def test_fit_stops_at_a_chapter_end_inside_a_book() -> None:
-+    """With thirty minutes to spare, the book stops at the last chapter that ends in time."""
-+    book = SleepItem("book", 36000, None, chapter_ends=(600, 1500, 2100, 3000))
-+    target = pick_target("fit", 30 * 60, [book], 500, 1.0)
-+    assert target == SleepTarget("book", 2100)
-+    assert seconds_until(target, [book], 500, 1.0) == 1600
-+
-+
-+def test_fit_gives_up_when_no_boundary_is_close_enough() -> None:
-+    """A single chapter longer than the budget leaves nothing to land on."""
-+    book = SleepItem("book", 36000, None, chapter_ends=(4000,))
-+    assert pick_target("fit", 600, [book], 0, 1.0) is None
-+
-+
-+def test_playback_speed_shortens_the_wait() -> None:
-+    """At 2x, a chapter that has 600 seconds left ends in 300 seconds of wall time."""
-+    book = SleepItem("book", 36000, None, chapter_ends=(1000,))
-+    assert seconds_until(SleepTarget("book", 1000), [book], 400, 2.0) == 300
-+    # and the budget buys twice the media
-+    assert pick_target("fit", 300, [book], 400, 2.0) == SleepTarget("book", 1000)
-+
-+
-+def test_a_target_that_has_gone_from_the_queue_is_unknown() -> None:
-+    """A skipped or removed item cannot be waited for."""
-+    assert seconds_until(SleepTarget("gone", 10), _tracks(100), 0, 1.0) is None
++@pytest.mark.parametrize(
++    ("budget", "elapsed", "speed", "expected"),
++    [
++        # the last chapter that ends in time
++        (1800, 500, 1.0, 1600),
++        # a chapter longer than the budget leaves nothing to land on
++        (600, 2100, 1.0, None),
++        # at 2x the budget buys twice the media and an end comes in half the time
++        (300, 100, 2.0, 250),
++    ],
++)
++def test_fit_stops_at_a_chapter_end_inside_a_book(
++    budget: float, elapsed: float, speed: float, expected: float | None
++) -> None:
++    """An audiobook is one item; the ends of its chapters are what counts."""
++    book = SleepItem(36000, None, chapter_ends=(600, 1500, 2100, 3000))
++    assert seconds_until_stop("fit", budget, [book], elapsed, speed) == expected
 +
 +
 +def test_items_of_unknown_length_end_the_search() -> None:
 +    """Nothing is known past a stream that has no duration."""
-+    items = [SleepItem("t1", 100, "x"), SleepItem("t2", None, "x"), SleepItem("t3", 100, "x")]
-+    assert pick_target("album_end", 0, items, 0, 1.0) == SleepTarget("t1", 100)
++    items = [*_tracks(100), SleepItem(None, _album("a")), *_tracks(100)]
++    assert seconds_until_stop("album_end", 0, items, 0, 1.0) == 100
++    assert seconds_until_stop("fit", 1000, items, 0, 1.0) == 100
 +
 +
 +def test_chapters_are_read_from_a_queue_item() -> None:
@@ -413,23 +906,17 @@ index 0000000000000000000000000000000000000000..46b585ad08cb9b15b481ca14cdf2a3d2
 +        SimpleNamespace(start=1500.0, end=None),
 +    ]
 +    queue_item = SimpleNamespace(
-+        queue_item_id="book",
 +        duration=2400,
 +        media_item=SimpleNamespace(metadata=SimpleNamespace(chapters=chapters), album=None),
 +    )
-+    assert sleep_item_from(queue_item) == SleepItem("book", 2400, None, (600.0, 1500.0, 2400.0))
++    assert sleep_item_from(queue_item) == SleepItem(2400, None, (600.0, 1500.0, 2400.0))
 +
 +
 +def test_album_is_read_from_a_track() -> None:
-+    """Tracks of one album share the album's URI."""
-+    track = SimpleNamespace(
-+        queue_item_id="t",
-+        duration=100,
-+        media_item=SimpleNamespace(
-+            metadata=SimpleNamespace(chapters=None), album=SimpleNamespace(uri="library://album/7")
-+        ),
-+    )
-+    assert sleep_item_from(track).album == "library://album/7"
++    """A track brings its album along to compare with the next one's."""
++    album = _album("a")
++    media_item = SimpleNamespace(metadata=SimpleNamespace(chapters=None), album=album)
++    assert sleep_item_from(SimpleNamespace(duration=100, media_item=media_item)).album is album
 +
 +
 +def _counted(items: list[SleepItem], pulled: list[int]) -> Iterator[SleepItem]:
@@ -438,19 +925,11 @@ index 0000000000000000000000000000000000000000..46b585ad08cb9b15b481ca14cdf2a3d2
 +        yield item
 +
 +
-+def test_track_end_looks_only_at_the_playing_item() -> None:
-+    """A long queue is not walked to find the end of the playing track."""
-+    pulled: list[int] = []
-+    items = _counted(_tracks(*[200] * 1000), pulled)
-+    assert pick_target("track_end", 0, items, 0, 1.0) == SleepTarget("i0", 200)
-+    assert len(pulled) == 1
-+
-+
 +def test_fit_stops_reading_past_the_budget() -> None:
 +    """Items beyond the time budget are not looked at."""
 +    pulled: list[int] = []
 +    items = _counted(_tracks(*[240] * 1000), pulled)
-+    assert pick_target("fit", 30 * 60, items, 0, 1.0) == SleepTarget("i6", 240)
++    assert seconds_until_stop("fit", 30 * 60, items, 0, 1.0) == 7 * 240
 +    assert len(pulled) <= 9
 +
 +
@@ -458,5 +937,5 @@ index 0000000000000000000000000000000000000000..46b585ad08cb9b15b481ca14cdf2a3d2
 +    """The queue is read only until it leaves the album."""
 +    pulled: list[int] = []
 +    items = _counted([*_tracks(100, 100), *_tracks(*[100] * 500, album="b")], pulled)
-+    assert pick_target("album_end", 0, items, 0, 1.0) == SleepTarget("i1", 100)
++    assert seconds_until_stop("album_end", 0, items, 0, 1.0) == 200
 +    assert len(pulled) == 3

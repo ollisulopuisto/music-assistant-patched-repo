@@ -7,9 +7,10 @@ A Spotify track that stopped delivering audio ended with the generic 'Source sta
 and nothing recorded what the capture was doing. Log the state once the capture has been
 quiet for 5 s, and log when the silence ends. Adds a test that Soloist's own 30 s stall guard
 fires inside the stream watchdog's 20 s window; it is expected to fail until that is decided.
+---
 
 diff --git a/music_assistant/providers/spotify/backends/soloist.py b/music_assistant/providers/spotify/backends/soloist.py
-index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf062da5815 100644
+index 7a27c2b..4f929d8 100644
 --- a/music_assistant/providers/spotify/backends/soloist.py
 +++ b/music_assistant/providers/spotify/backends/soloist.py
 @@ -130,6 +130,8 @@ _READ_CHUNK_SIZE: Final[int] = 32768
@@ -21,20 +22,18 @@ index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf0
  # waiting for the daemon's WS endpoint, events and the requested item to appear
  _STARTUP_TIMEOUT_S: Final[float] = 30.0
  # how often to check whether the events task has the WebSocket up yet
-@@ -1365,6 +1367,25 @@ class _SingleTrackRun:
+@@ -1365,6 +1367,23 @@ class _SingleTrackRun:
          await proc.wait()
          self._engine_exited = True
  
 +    def _log_silence(self, silent_for: float) -> None:
 +        """Record the state the capture was in when it had gone quiet for a while."""
 +        self.logger.debug(
-+            "No PCM from the capture for %.0fs: engine playing=%s, sink running=%s, "
-+            "cushion %d/%d, engine exited=%s",
++            "No PCM from the capture for %.0fs: sink running=%s, cushion %d/%d, engine exited=%s",
 +            silent_for,
-+            self._engine_playing,
 +            self._sink_running,
-+            self._chunks.qsize(),
-+            self._chunks.maxsize,
++            self._delivery.chunks.qsize(),
++            self._delivery.chunks.maxsize,
 +            self._engine_exited,
 +        )
 +
@@ -47,7 +46,7 @@ index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf0
      async def _read_capture(self) -> None:
          """Read the capture FIFO for the run's whole life and cushion it for the consumer."""
          # The pace is the run's clock: the pipe sink applies no rate limit of its own, so how
-@@ -1377,6 +1398,7 @@ class _SingleTrackRun:
+@@ -1377,6 +1396,7 @@ class _SingleTrackRun:
          loop = asyncio.get_running_loop()
          pace_anchor: float | None = None
          paced_bytes = 0
@@ -55,7 +54,7 @@ index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf0
          while not self._stopped:
              # once the engine is done the FIFO only drains, so a short wait tells
              # an emptied pipe as well as the full slice would
-@@ -1385,6 +1407,10 @@ class _SingleTrackRun:
+@@ -1385,6 +1405,10 @@ class _SingleTrackRun:
              try:
                  raw = await asyncio.wait_for(reader.read(_READ_CHUNK_SIZE), read_slice)
              except TimeoutError:
@@ -66,7 +65,7 @@ index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf0
                  if self._engine_done():
                      # the engine is done and its last audio has been read
                      await self._finish_delivery()
-@@ -1407,6 +1433,7 @@ class _SingleTrackRun:
+@@ -1407,6 +1431,7 @@ class _SingleTrackRun:
                  # writer end closed: the capture sink is gone (pulse restart)
                  self._fail("Spotify playback was interrupted")
                  return
@@ -75,7 +74,7 @@ index 7a27c2bf0219135b88c670e7e0c85a5153cf6a76..7493f42a0afe3fe16ada5c79f80d6bf0
              offset, self._raw_total = self._raw_total, self._raw_total + len(raw)
              silent = not raw.strip(b"\x00")
 diff --git a/tests/providers/spotify/test_soloist_backend.py b/tests/providers/spotify/test_soloist_backend.py
-index 893d8e0ac4e31afc8b35713be8132e84bda52adf..97e6bbfb7bee25d9c1ea43740b8fd2012f90a0d2 100644
+index 893d8e0..916ecf6 100644
 --- a/tests/providers/spotify/test_soloist_backend.py
 +++ b/tests/providers/spotify/test_soloist_backend.py
 @@ -28,6 +28,7 @@ from music_assistant_models.streamdetails import StreamDetails
@@ -94,7 +93,7 @@ index 893d8e0ac4e31afc8b35713be8132e84bda52adf..97e6bbfb7bee25d9c1ea43740b8fd201
      SoloistBackend,
      _Delivery,
      _SingleTrackRun,
-@@ -550,6 +552,27 @@ def _confirm_seeks(run: _SingleTrackRun) -> None:
+@@ -550,6 +552,48 @@ def _confirm_seeks(run: _SingleTrackRun) -> None:
      _client(run).seek.side_effect = lambda position_ms, **_: run._observe_position(position_ms)
  
  
@@ -117,6 +116,27 @@ index 893d8e0ac4e31afc8b35713be8132e84bda52adf..97e6bbfb7bee25d9c1ea43740b8fd201
 +    logger.debug.assert_not_called()
 +    assert run._resume_after_silence(12.0) == 0.0
 +    logger.debug.assert_called_once_with("PCM resumed after %.0fs of silence", 12.0)
++
++
++async def test_a_silence_that_ends_does_not_end_the_track(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The engine rebuffers for a while and goes on: the reader is there for what follows."""
++    monkeypatch.setattr(soloist_backend, "_READ_SLICE_S", 0.01)
++    monkeypatch.setattr(soloist_backend, "_SILENCE_LOG_S", 0.02)
++    run = _live_run(tmp_path)
++    run._reader = reader = asyncio.StreamReader()
++    logger = cast("MagicMock", run.logger)
++    task = asyncio.get_running_loop().create_task(run._read_capture())
++
++    while not task.done() and not logger.debug.called:
++        await asyncio.sleep(0.01)
++    reader.feed_data(_audio(0.05))
++    while not task.done() and run._delivery.chunks.empty():
++        await asyncio.sleep(0.01)
++
++    assert not task.done()
++    task.cancel()
 +
 +
  async def test_a_full_cushion_pauses_the_engine(tmp_path: Path) -> None:

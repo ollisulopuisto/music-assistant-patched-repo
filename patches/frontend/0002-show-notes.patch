@@ -19,29 +19,30 @@ item, so there is nothing to fetch and no loading state, and the ~60fps clock
 that drives synced lyrics never starts for them. Notes render through
 MarkdownText, which sanitises the markup podcast feeds carry and sends its links
 to a new tab.
+---
 
 diff --git a/src/components/ListviewItem.vue b/src/components/ListviewItem.vue
-index 625c7f7..8412562 100644
+index 625c7f7..72a91e9 100644
 --- a/src/components/ListviewItem.vue
 +++ b/src/components/ListviewItem.vue
-@@ -227,15 +227,23 @@
+@@ -219,6 +219,7 @@
+       <div v-else-if="episodeNumber" :title="episodeNumber.label">
+         <span aria-hidden="true">{{ episodeNumber.short }}</span>
+         <span class="sr-only">{{ episodeNumber.label }}</span>
++        <template v-if="episodeNotes"> · {{ episodeNotes }}</template>
+       </div>
+       <div v-else-if="item.media_type == MediaType.COLLECTION">
+         {{ $t("collection") }}
+@@ -227,6 +228,7 @@
        <div v-else-if="liveSourceSubtitle" class="ma-line-clamp-1">
          {{ liveSourceSubtitle }}
        </div>
--      <!-- description -->
-+      <!-- description: for a podcast episode this is its show notes, which say
-+           what the episode is about - the one line that tells two episodes of
-+           the same show apart in a listing -->
++      <div v-else-if="episodeNotes">{{ episodeNotes }}</div>
+       <!-- description -->
        <div
          v-else-if="
-           'metadata' in item &&
-           item.metadata?.description &&
--          [MediaType.RADIO, MediaType.PLAYLIST].includes(item.media_type)
-+          [
-+            MediaType.RADIO,
-+            MediaType.PLAYLIST,
-+            MediaType.PODCAST_EPISODE,
-+          ].includes(item.media_type)
+@@ -235,7 +237,9 @@
+           [MediaType.RADIO, MediaType.PLAYLIST].includes(item.media_type)
          "
        >
 -        {{ truncateString(item.metadata.description, 150) }}
@@ -51,7 +52,7 @@ index 625c7f7..8412562 100644
        </div>
        <!-- media type label -->
        <div v-else-if="!('provider_mappings' in item)">
-@@ -360,6 +368,7 @@ import {
+@@ -360,6 +364,7 @@ import {
    formatDuration,
    getArtistsString,
    getAuthorsNarratorsArray,
@@ -59,11 +60,27 @@ index 625c7f7..8412562 100644
    truncateString,
  } from "@/helpers/utils";
  import {
+@@ -464,6 +469,15 @@ const episodeNumber = computed(() =>
+     : undefined,
+ );
+ 
++// what a podcast episode is about: the one line that tells two episodes of the
++// same show apart in a listing
++const episodeNotes = computed(() => {
++  const { item } = compProps;
++  if (item.media_type !== MediaType.PODCAST_EPISODE) return "";
++  if (!("metadata" in item) || !item.metadata?.description) return "";
++  return truncateString(markdownToPlainText(item.metadata.description), 150);
++});
++
+ const liveSourceSubtitle = computed(() =>
+   isAudioSource(compProps.item)
+     ? audioSourceSubtitle(compProps.item)
 diff --git a/src/helpers/utils.ts b/src/helpers/utils.ts
-index 5c091ed..f6b66f7 100644
+index db231d9..da3a08b 100644
 --- a/src/helpers/utils.ts
 +++ b/src/helpers/utils.ts
-@@ -723,6 +723,34 @@ const renderMarkdown = function (text: string, config: PurifyConfig): string {
+@@ -726,6 +726,34 @@ const renderMarkdown = function (text: string, config: PurifyConfig): string {
  export const isEmbeddedImage = (src?: string | null): src is string =>
    !!src && src.trimStart().toLowerCase().startsWith("data:image/");
  
@@ -99,7 +116,7 @@ index 5c091ed..f6b66f7 100644
   * Copy text to the clipboard.
   *
 diff --git a/src/layouts/default/PlayerOSD/PlayerFullscreen.vue b/src/layouts/default/PlayerOSD/PlayerFullscreen.vue
-index 748195a..b6884ba 100644
+index 748195a..6a95400 100644
 --- a/src/layouts/default/PlayerOSD/PlayerFullscreen.vue
 +++ b/src/layouts/default/PlayerOSD/PlayerFullscreen.vue
 @@ -50,6 +50,9 @@
@@ -112,13 +129,18 @@ index 748195a..b6884ba 100644
              :transcript-sync-enabled="transcriptSyncEnabled"
              :transcript-timed="!!currentLyrics.synced"
              @toggle-lyrics="toggleLyrics"
-@@ -214,9 +217,12 @@
+@@ -214,9 +217,17 @@
            v-if="showRightColumn && store.activePlayerQueue"
            class="main-queue-items"
          >
 -          <QueueContextBar v-if="!showLyrics" :containers="playingFrom" />
 +          <QueueContextBar v-if="!sidePanelOpen" :containers="playingFrom" />
-+          <ScrollArea v-if="showShowNotes && showNotes" class="show-notes-wrapper">
++          <!-- a new episode's notes start from the top -->
++          <ScrollArea
++            v-if="showShowNotes && showNotes"
++            :key="store.curQueueItem?.queue_item_id"
++            class="show-notes-wrapper"
++          >
 +            <MarkdownText :text="showNotes" class="show-notes-content" />
 +          </ScrollArea>
            <!-- Lyrics view -->
@@ -127,7 +149,7 @@ index 748195a..b6884ba 100644
              <LyricsViewer
                :media-item="store.curQueueItem?.media_item"
                :position="lyricsElapsedTime"
-@@ -522,12 +528,14 @@
+@@ -522,12 +533,14 @@
  
  <script setup lang="ts">
  import LyricsViewer from "@/components/LyricsViewer.vue";
@@ -142,7 +164,7 @@ index 748195a..b6884ba 100644
  import { useLyricsElapsedTime } from "@/composables/lyrics/useLyricsElapsedTime";
  import { useLyricsOffset } from "@/composables/lyrics/useLyricsOffset";
  import { useActiveTrackWaveform } from "@/composables/useActiveTrackWaveform";
-@@ -805,6 +813,23 @@ const lyricsState = computed<
+@@ -805,6 +818,23 @@ const lyricsState = computed<
  // Lyrics are reached through a dedicated button in the header and shown in
  // their own panel, independent of the queue list (which has its own toggle).
  const showLyrics = ref(false);
@@ -166,7 +188,7 @@ index 748195a..b6884ba 100644
  
  // Whether the transcript auto-scrolls with playback. Only relevant for episodes;
  // the user can disconnect it when ad insertions drift the position out of sync.
-@@ -831,6 +856,7 @@ const toggleTranscriptSync = () => {
+@@ -831,6 +861,7 @@ const toggleTranscriptSync = () => {
  };
  
  const toggleLyrics = () => {
@@ -174,7 +196,7 @@ index 748195a..b6884ba 100644
    showLyrics.value = !showLyrics.value;
  };
  
-@@ -857,7 +883,7 @@ watch(lyricsState, (state) => {
+@@ -857,7 +888,7 @@ watch(lyricsState, (state) => {
  // state. Opening lyrics remembers whether the queue was showing so closing them
  // returns there rather than to the bare artwork.
  let queueVisibleBeforeLyrics = false;
@@ -183,7 +205,7 @@ index 748195a..b6884ba 100644
    if (active) {
      queueVisibleBeforeLyrics = store.showQueueItems;
      store.showQueueItems = false;
-@@ -869,14 +895,17 @@ watch(showLyrics, (active) => {
+@@ -869,14 +900,17 @@ watch(showLyrics, (active) => {
  watch(
    () => store.showQueueItems,
    (active) => {
@@ -203,7 +225,7 @@ index 748195a..b6884ba 100644
  );
  
  // The unified queue list (virtualized rows, paging, now-playing focus and
-@@ -905,7 +934,7 @@ const {
+@@ -905,7 +939,7 @@ const {
    draggedItem,
    ghostY,
    rowOffset,
@@ -212,7 +234,7 @@ index 748195a..b6884ba 100644
  
  // Shared lyrics sync offset; adjusted from the overflow menu while lyrics are
  // open (see openQueueMenu) and fed to the lyrics viewer.
-@@ -2026,4 +2055,16 @@ button {
+@@ -2026,4 +2060,16 @@ button {
      padding: 8px 0;
    }
  }
@@ -326,19 +348,18 @@ index c348c48..3eb6222 100644
          followCurrent.value = true;
          nextTick(() => requestAnimationFrame(() => focusCurrent("auto")));
 diff --git a/src/translations/en.json b/src/translations/en.json
-index 5fcff84..01d32b2 100644
+index 5fcff84..b625493 100644
 --- a/src/translations/en.json
 +++ b/src/translations/en.json
-@@ -3525,6 +3525,8 @@
+@@ -3525,6 +3525,7 @@
      "crossfade_active_with_smart": "Crossfade is active with smart fades.",
      "crossfade_smart_active": "The fade timing is chosen automatically to suit each track.",
      "lyrics": "Lyrics",
 +    "show_notes": "Show notes",
-+    "show_notes_unavailable_episode": "This episode came without show notes.",
      "lyrics_unavailable_song": "There are no lyrics available for this track (yet).",
      "lyrics_unavailable_content": "Lyrics are not available for this media type.",
      "transcript": "Transcript",
-@@ -3557,6 +3559,8 @@
+@@ -3557,6 +3558,8 @@
      "queue_reorder": "Drag to reorder",
      "lyrics_show": "Show lyrics for this track",
      "lyrics_hide": "Hide lyrics for this track",
@@ -347,8 +368,30 @@ index 5fcff84..01d32b2 100644
      "lyrics_loading": "Lyrics are being fetched...",
      "show_audio_chain_details": "Show audio pipeline details",
      "all_genres": "All {count} genres",
+diff --git a/tests/components/ListviewItem.test.ts b/tests/components/ListviewItem.test.ts
+index b1c58d4..211afdb 100644
+--- a/tests/components/ListviewItem.test.ts
++++ b/tests/components/ListviewItem.test.ts
+@@ -254,6 +254,17 @@ describe("ListviewItem for a podcast episode", () => {
+     expect(subtitle.get(".sr-only").text()).toBe("season_episode_number");
+   });
+ 
++  it("shows the show notes, after the number when there is one", () => {
++    const metadata = { description: "What **this** one is about" };
++
++    expect(mountRow(podcastEpisode({ metadata })).text()).toContain(
++      "What this one is about",
++    );
++    const numbered = mountRow(podcastEpisode({ episode_number: 53, metadata }));
++    expect(numbered.find(".sr-only").exists()).toBe(true);
++    expect(numbered.text()).toContain("What this one is about");
++  });
++
+   it("shows nothing for an episode without a number", () => {
+     const wrapper = mountRow(podcastEpisode());
+ 
 diff --git a/tests/helpers/markdown.test.ts b/tests/helpers/markdown.test.ts
-index 3f3740b..b2518e1 100644
+index 123b7cb..7455f27 100644
 --- a/tests/helpers/markdown.test.ts
 +++ b/tests/helpers/markdown.test.ts
 @@ -8,8 +8,10 @@
@@ -362,7 +405,7 @@ index 3f3740b..b2518e1 100644
  import { describe, expect, it, vi } from "vitest";
  
  vi.mock("@/plugins/api", () => ({ api: {} }));
-@@ -161,3 +163,37 @@ describe("isEmbeddedImage", () => {
+@@ -173,3 +175,37 @@ describe("isEmbeddedImage", () => {
      expect(isEmbeddedImage(src)).toBe(embedded);
    });
  });

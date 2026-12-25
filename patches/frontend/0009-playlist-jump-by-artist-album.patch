@@ -8,9 +8,10 @@ albums starting with K. The playlist opts the artist and album orders into the s
 (PLAYLIST_LETTER_SORT_KEYS); the library listings keep to the name orders, since they filter
 by the track's own name column. Each row is filed by its first artist or its album so the
 strip highlights the letter being scrolled through. Tests first.
+---
 
 diff --git a/src/components/ItemsListing.vue b/src/components/ItemsListing.vue
-index 53f7d24c900db47a3fd9f5efad3b59e2b4c24060..687087752b98288a420b3bf651573ff94f14272e 100644
+index 53f7d24..6870877 100644
 --- a/src/components/ItemsListing.vue
 +++ b/src/components/ItemsListing.vue
 @@ -1157,7 +1157,8 @@ const rowElement = function (index: number) {
@@ -23,8 +24,40 @@ index 53f7d24c900db47a3fd9f5efad3b59e2b4c24060..687087752b98288a420b3bf651573ff9
  const letterBar =
    useTemplateRef<InstanceType<typeof AlphabetIndexBar>>("letterBar");
  const { currentLetter, markJump } = useCurrentLetter({
+diff --git a/src/composables/useLetterIndex.ts b/src/composables/useLetterIndex.ts
+index 7816a75..dbd94ad 100644
+--- a/src/composables/useLetterIndex.ts
++++ b/src/composables/useLetterIndex.ts
+@@ -19,13 +19,16 @@ export interface IndexLetter {
+ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+ // numbers and symbols
+ const OTHER = "#";
+-const NAME_SORTS: (SortField | undefined)[] = [
++// the server gives no letters where a listing has none for the sort
++const LETTER_SORTS: (SortField | undefined)[] = [
+   SortField.NAME,
+   SortField.SORT_NAME,
++  SortField.ARTIST_NAME,
++  SortField.ALBUM_NAME,
+ ];
+ 
+ /**
+- * The letters of a listing sorted by name, each with the row its first item
++ * The letters of a listing sorted by a name, each with the row its first item
+  * is on. It follows the sort and filters the listing loaded, and holds no
+  * letters for any other sort, while searching, or while it loads.
+  */
+@@ -54,7 +57,7 @@ export function useLetterIndex(
+     entries.value = [];
+     const loadIndex = loader();
+     const p = params.value;
+-    if (!loadIndex || p.search || !NAME_SORTS.includes(p.sortField)) return;
++    if (!loadIndex || p.search || !LETTER_SORTS.includes(p.sortField)) return;
+     try {
+       const result = await loadIndex({ ...p });
+       if (current === latest) entries.value = result;
 diff --git a/src/plugins/api/index.ts b/src/plugins/api/index.ts
-index c2fc35b001827ea087e79f8d69ebbf9f87528a1b..3b5334c635ba03006ae0ea6ddda5339e08b0d3a3 100644
+index c2fc35b..3b5334c 100644
 --- a/src/plugins/api/index.ts
 +++ b/src/plugins/api/index.ts
 @@ -701,6 +701,15 @@ export class MusicAssistantApi {
@@ -44,7 +77,7 @@ index c2fc35b001827ea087e79f8d69ebbf9f87528a1b..3b5334c635ba03006ae0ea6ddda5339e
     * The first row of each letter in the library listing sorted by name, for
     * the same filters as its listing. Empty for any other sort or a search.
 diff --git a/src/views/PlaylistDetails.vue b/src/views/PlaylistDetails.vue
-index cf1d2baafc8c00c41ac2324cf0b44d08f515f384..b434fbd235eb662c3d7b0d9c26b77683582227e3 100644
+index cf1d2ba..b434fbd 100644
 --- a/src/views/PlaylistDetails.vue
 +++ b/src/views/PlaylistDetails.vue
 @@ -45,6 +45,7 @@
@@ -68,3 +101,25 @@ index cf1d2baafc8c00c41ac2324cf0b44d08f515f384..b434fbd235eb662c3d7b0d9c26b77683
  const loadPlaylistTracks = async function (params: LoadDataParams) {
    const { itemId, provider } = props;
    const playlistKey = `${provider}/${itemId}`;
+diff --git a/tests/composables/useLetterIndex.test.ts b/tests/composables/useLetterIndex.test.ts
+index 0ba9e3c..f780787 100644
+--- a/tests/composables/useLetterIndex.test.ts
++++ b/tests/composables/useLetterIndex.test.ts
+@@ -79,6 +79,17 @@ describe("useLetterIndex", () => {
+     });
+   });
+ 
++  // a playlist files its rows by artist or album as well
++  it.each([SortField.ARTIST_NAME, SortField.ALBUM_NAME])(
++    "loads the letters of a listing sorted by %s",
++    async (sortField) => {
++      const index = setupLetterIndex(async () => INDEX, { sortField });
++      await flushPromises();
++
++      expect(index.rowFor("D")).toBe(7);
++    },
++  );
++
+   describe("rowFor", () => {
+     it("gives the first row of a letter with items", async () => {
+       const index = setupLetterIndex(async () => INDEX);

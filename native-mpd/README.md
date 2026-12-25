@@ -6,7 +6,7 @@ sound card, PulseAudio, or local container runtime.
 
 ## Running service
 
-- MPD endpoint: `192.168.1.222:6600` (also localhost).
+- MPD endpoint: port `6600` of this Mac (also localhost).
 - Password: the existing HAOS MPD test password, reused without placing it here.
 - Configuration: `~/.mpd/mpd.conf` (mode 0600).
 - Executable: `~/.local/opt/mpd-native/bin/mpd`.
@@ -99,7 +99,8 @@ submission or a configured CI workflow.
 ## Restore an output format when a device reconnects
 
 The recommended helper is the native **Audio Format Guard** menu bar app in
-[`AudioFormatGuard/`](AudioFormatGuard/README.md). It can target any CoreAudio
+`AudioFormatGuard/`, whose source is not in this repository (the plan is in
+[`docs/plans/`](../docs/plans/2026-09-27-mac-audio-format-guard.md)). It can target any CoreAudio
 output device, shows the integer PCM combinations that device advertises, and can
 optionally restore one selected rate, bit depth, and channel count after reconnects.
 Automation is disabled until the user selects a device and enables it in the app.

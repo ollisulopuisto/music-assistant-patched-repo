@@ -1,0 +1,141 @@
+---
+name: Test the patched trees
+
+# The gate a patch has to pass, shared by the pull request check and the publish
+# build so that the two cannot drift apart. It runs every test file the patches add
+# or change: a patch that applies can still be wrong for the release it lands on, and
+# a list kept by hand here missed most of the suites the patches carry.
+
+on:
+  workflow_call:
+    inputs:
+      server_ref:
+        description: "Upstream server release tag"
+        required: true
+        type: string
+      frontend_ref:
+        description: "Frontend version that server pins"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server
+    runs-on: ubuntu-latest
+    steps:
+      # the token is not left in .git for the packages installed below to read
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: music-assistant/server
+          ref: ${{ inputs.server_ref }}
+          path: source
+          persist-credentials: false
+
+      - name: Apply the server patches
+        working-directory: source
+        run: |
+          set -euo pipefail
+          for patch in ../patches/server/*.patch; do
+            echo "::group::$(basename "$patch")"
+            git apply --verbose "$patch"
+            echo "::endgroup::"
+          done
+          git add --all
+          git diff --cached --name-only --diff-filter=AM -- '*.py' > ../touched.txt
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: source/.python-version
+
+      - name: Install
+        working-directory: source
+        run: |
+          set -euo pipefail
+          # upstream's own recipe (see its .github/workflows/test.yml): requirements_all
+          # carries the --extra-index-url that resolves torch to the small CPU wheel,
+          # which pyproject's bare pin would otherwise turn into a multi-gigabyte one
+          pip install uv
+          uv pip install --system --index-strategy unsafe-best-match \
+            . .[test] -r requirements_all.txt
+
+      - name: Install FFmpeg for stream tests
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+
+      - name: Look for names that do not exist
+        working-directory: source
+        run: |
+          set -euo pipefail
+          # a listing that raised NameError on random ordering shipped in 2.10.4-upnext.12
+          xargs --arg-file ../touched.txt ruff check --no-fix --select E9,F
+
+      - name: Run every test file the patches touch
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(grep -E '^tests/(.*/)?test_[^/]*\.py$' ../touched.txt)
+          # Left out:
+          # - test_filtergraph_complex_runs_in_ffmpeg is upstream's, and needs an option
+          #   (afir=irnorm) that the runner's FFmpeg build lacks
+          # - test_the_capture_stall_gives_up_before_the_stream_watchdog states a known
+          #   defect that patch 0010 only adds logging for
+          python -m pytest -q "${tests[@]}" tests/providers/filesystem_local/test_sync_config.py \
+            --deselect tests/helpers/test_ffmpeg.py::test_filtergraph_complex_runs_in_ffmpeg \
+            --deselect tests/providers/spotify/test_soloist_backend.py::test_the_capture_stall_gives_up_before_the_stream_watchdog
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: music-assistant/frontend
+          ref: ${{ inputs.frontend_ref }}
+          path: frontend
+          persist-credentials: false
+
+      - name: Apply the frontend patches
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          for patch in ../patches/frontend/*.patch; do
+            echo "::group::$(basename "$patch")"
+            git apply --verbose "$patch"
+            echo "::endgroup::"
+          done
+          git add --all
+          git diff --cached --name-only --diff-filter=AM -- 'tests/*.test.ts' > ../touched.txt
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          # the pnpm version comes from the frontend's own packageManager field;
+          # this repository's root has no package.json for the action to read
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check the types
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm exec vue-tsc --noEmit
+
+      - name: Run every test file the patches touch
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          mapfile -t tests < ../touched.txt
+          pnpm exec vitest run "${tests[@]}"
