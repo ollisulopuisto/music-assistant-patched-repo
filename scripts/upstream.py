@@ -21,6 +21,8 @@ import argparse
 import pathlib
 import re
 import subprocess
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
 
@@ -30,6 +32,7 @@ else:
     from changelog import SERVER_REPO, is_valid_ref
 
 _RELEASE_RE = re.compile(r"\d+\.\d+\.\d+")
+_ATTEMPTS = 4
 _ANY_RELEASE_RE = re.compile(rf"{_RELEASE_RE.pattern}(?:(?:b|rc|\.dev)\d+)?")
 _ADDON_CHANGELOG = (
     pathlib.Path(__file__).parent.parent / "music-assistant-upnext-test" / "CHANGELOG.md"
@@ -78,8 +81,17 @@ def list_tags() -> list[str]:
 def read_requirements(server_ref: str) -> str:
     """Return the requirements_all.txt of a server tag."""
     url = f"https://raw.githubusercontent.com/{SERVER_REPO}/{server_ref}/requirements_all.txt"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        return response.read().decode()
+    attempt = 1
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read().decode()
+        except urllib.error.URLError as err:
+            # an overloaded GitHub answers a moment later; a missing file never does
+            if attempt == _ATTEMPTS or getattr(err, "code", 500) < 500:
+                raise
+            time.sleep(5 * attempt)
+            attempt += 1
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -1,3 +1,6 @@
+import io
+import urllib.error
+
 import pytest
 
 from scripts import upstream
@@ -71,6 +74,39 @@ def test_main_refuses_what_is_not_a_release_tag(monkeypatch, ref):
     monkeypatch.setattr(upstream, "read_requirements", lambda ref: pytest.fail("must not fetch"))
     with pytest.raises(SystemExit, match="not a release tag"):
         main(["--server-ref", ref])
+
+
+def _http_error(code):
+    return urllib.error.HTTPError("https://example.invalid", code, "", None, None)
+
+
+def _urlopen(monkeypatch, *answers):
+    """Answer each request in turn; return the waits in between."""
+    waits, queue = [], list(answers)
+
+    def _answer(url, timeout):
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr(upstream.urllib.request, "urlopen", _answer)
+    monkeypatch.setattr(upstream.time, "sleep", waits.append)
+    return waits
+
+
+def test_requirements_are_asked_for_again_when_github_is_overloaded(monkeypatch):
+    waits = _urlopen(monkeypatch, _http_error(503), urllib.error.URLError("reset"), b"a==1\n")
+    assert upstream.read_requirements("2.11.2") == "a==1\n"
+    assert waits == [5, 10]
+
+
+@pytest.mark.parametrize(("code", "asked"), [(404, 1), (503, 4)])
+def test_requirements_that_stay_away_are_an_error(monkeypatch, code, asked):
+    waits = _urlopen(monkeypatch, *[_http_error(code)] * asked)
+    with pytest.raises(urllib.error.HTTPError):
+        upstream.read_requirements("2.11.2")
+    assert len(waits) == asked - 1
 
 
 def test_next_build_counts_on_from_the_highest_of_that_release():
