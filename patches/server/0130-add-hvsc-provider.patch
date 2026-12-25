@@ -4,18 +4,21 @@ Subject: [PATCH] Add HVSC SID rendering provider with stereo widening
 Add browsing for HVSC tracks and render the actual SID files with
 sidplayfp SIDLite. Include configurable stereo widening for playback.
 
+The audio is played while the emulator renders it, through a pipe of its
+own: its standard output also gets the emulator's status lines.
+
 ---
 diff --git a/music_assistant/providers/hvsc/__init__.py b/music_assistant/providers/hvsc/__init__.py
 new file mode 100644
-index 0000000..c24a127
+index 0000000..51bb83b
 --- /dev/null
 +++ b/music_assistant/providers/hvsc/__init__.py
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,22 @@
 +"""High Voltage SID Collection (HVSC) music provider for Music Assistant."""
 +
 +from __future__ import annotations
 +
-+from typing import TYPE_CHECKING, Any
++from typing import TYPE_CHECKING
 +
 +from .provider import HvscProvider
 +
@@ -23,9 +26,11 @@ index 0000000..c24a127
 +    from music_assistant_models.config_entries import ProviderConfig
 +    from music_assistant_models.provider import ProviderManifest
 +
++    from music_assistant import MusicAssistant
++
 +
 +async def setup(
-+    mass: Any,
++    mass: MusicAssistant,
 +    manifest: ProviderManifest,
 +    config: ProviderConfig,
 +) -> HvscProvider:
@@ -33,256 +38,246 @@ index 0000000..c24a127
 +    return HvscProvider(mass, manifest, config)
 diff --git a/music_assistant/providers/hvsc/audio_engine.py b/music_assistant/providers/hvsc/audio_engine.py
 new file mode 100644
-index 0000000..8c6c2ee
+index 0000000..f9a6e05
 --- /dev/null
 +++ b/music_assistant/providers/hvsc/audio_engine.py
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,225 @@
 +"""Fetch HVSC SID files and render them with the sidplayfp emulator."""
 +
 +from __future__ import annotations
 +
 +import asyncio
-+import logging
++import os
 +import tempfile
-+import wave
 +from collections.abc import AsyncGenerator
 +from contextlib import suppress
 +from pathlib import Path
-+from typing import Any
 +from urllib.parse import quote
 +
-+import aiohttp
++from aiohttp import ClientError, ClientSession, ClientTimeout
++from music_assistant_models.errors import AudioError, MediaNotFoundError
 +
-+from .constants import (
-+    DEFAULT_EMULATOR_CMD,
-+    DEFAULT_FADE_OUT_SECONDS,
-+    DEFAULT_HVSC_BASE_URL,
-+    DEFAULT_SAMPLE_RATE,
-+    DEFAULT_STEREO_WIDTH,
-+    SidChipModel,
-+)
-+from .stereo import fade_wav_stream, widen_wav_stream
++from .constants import SAMPLE_RATE, SidChipModel
++from .stereo import FRAME_BYTES, StereoWidener, fade_out
 +
-+LOGGER = logging.getLogger(__name__)
++# a SID holds at most the 64 kB a C64 can address, plus its header
++MAX_SID_BYTES = 1024 * 1024
++SID_FETCH_TIMEOUT = ClientTimeout(total=30)
++# the header sidplayfp writes before its 16-bit PCM
++WAV_HEADER_BYTES = 44
++# audio handed on at a time: about a fifth of a second
++CHUNK_BYTES = 32 * 1024
 +
 +
 +class AudioEngine:
-+    """Render catalog SID files locally with sidplayfp, optionally widening stereo."""
++    """Render SID files with sidplayfp, optionally widening stereo."""
 +
 +    def __init__(
 +        self,
-+        base_url: Any = DEFAULT_HVSC_BASE_URL,
-+        chip_model: Any = SidChipModel.MOS6581R3,
-+        emulator_binary: Any = DEFAULT_EMULATOR_CMD,
-+        local_hvsc_path: Any = None,
-+        stereo_width: Any = DEFAULT_STEREO_WIDTH,
-+        sample_rate: Any = DEFAULT_SAMPLE_RATE,
-+        fade_out_seconds: Any = DEFAULT_FADE_OUT_SECONDS,
++        http_session: ClientSession,
++        base_url: str,
++        chip_model: SidChipModel,
++        emulator_binary: str,
++        local_hvsc_path: str | None = None,
++        stereo_width: int = 0,
++        fade_out_seconds: int = 0,
 +    ) -> None:
-+        if hasattr(base_url, "value"):
-+            base_url = base_url.value or getattr(
-+                base_url, "default_value", DEFAULT_HVSC_BASE_URL
-+            )
-+        self.base_url = str(base_url or DEFAULT_HVSC_BASE_URL).rstrip("/")
-+        if hasattr(chip_model, "value"):
-+            chip_model = chip_model.value or getattr(
-+                chip_model, "default_value", SidChipModel.MOS6581R3.value
-+            )
-+        self.chip_model = (
-+            SidChipModel(chip_model) if isinstance(chip_model, str) else chip_model
-+        )
-+        if hasattr(emulator_binary, "value"):
-+            emulator_binary = emulator_binary.value or getattr(
-+                emulator_binary, "default_value", DEFAULT_EMULATOR_CMD
-+            )
-+        self.emulator_binary = str(emulator_binary or DEFAULT_EMULATOR_CMD)
-+        if hasattr(local_hvsc_path, "value"):
-+            local_hvsc_path = local_hvsc_path.value or getattr(
-+                local_hvsc_path, "default_value", None
-+            )
++        """
++        Initialize the engine.
++
++        :param http_session: Session to fetch SID files with.
++        :param base_url: URL of an HVSC mirror, the parent of its MUSICIANS directory.
++        :param chip_model: The SID chip to emulate.
++        :param emulator_binary: Path or name of the sidplayfp executable.
++        :param local_hvsc_path: Local copy of HVSC to prefer over the mirror.
++        :param stereo_width: Intensity of the stereo widening, 0 (off) to 100.
++        :param fade_out_seconds: Length of the fade to silence at the end of a tune.
++        """
++        self.http_session = http_session
++        self.base_url = base_url.rstrip("/")
++        self.chip_model = chip_model
++        self.emulator_binary = emulator_binary
 +        self.local_hvsc_path = Path(local_hvsc_path) if local_hvsc_path else None
-+        if hasattr(stereo_width, "value"):
-+            stereo_width = stereo_width.value or getattr(
-+                stereo_width, "default_value", DEFAULT_STEREO_WIDTH
-+            )
-+        try:
-+            self.stereo_width = max(0, min(100, int(stereo_width)))
-+        except (TypeError, ValueError):
-+            self.stereo_width = DEFAULT_STEREO_WIDTH
-+        if hasattr(sample_rate, "value"):
-+            sample_rate = sample_rate.value or getattr(
-+                sample_rate, "default_value", DEFAULT_SAMPLE_RATE
-+            )
-+        try:
-+            self.sample_rate = max(8000, int(sample_rate))
-+        except (TypeError, ValueError):
-+            self.sample_rate = DEFAULT_SAMPLE_RATE
-+        try:
-+            if hasattr(fade_out_seconds, "value"):
-+                fade_out_seconds = (
-+                    fade_out_seconds.value
-+                    if fade_out_seconds.value is not None
-+                    else getattr(
-+                        fade_out_seconds, "default_value", DEFAULT_FADE_OUT_SECONDS
-+                    )
-+                )
-+            self.fade_out_seconds = max(0, min(30, int(fade_out_seconds)))
-+        except (TypeError, ValueError):
-+            self.fade_out_seconds = DEFAULT_FADE_OUT_SECONDS
++        self.stereo_width = stereo_width
++        self.fade_out_seconds = fade_out_seconds
 +
 +    def build_sid_url(self, hvsc_path: str) -> str:
-+        """Build a safely escaped URL for the actual SID file in the HVSC mirror."""
++        """Return the URL of a SID file on the HVSC mirror."""
 +        clean_path = hvsc_path.lstrip("/")
 +        if not clean_path.lower().endswith(".sid") or ".." in clean_path.split("/"):
-+            raise ValueError(f"Invalid HVSC SID path: {hvsc_path}")
++            raise MediaNotFoundError(f"Invalid HVSC SID path: {hvsc_path}")
 +        return f"{self.base_url}/{quote(clean_path, safe='/')}"
 +
-+    def build_emulator_command(
-+        self,
-+        sid_file_path: str,
-+        wav_file_path: str,
-+        subtune: int = 1,
-+        duration_seconds: int = 180,
++    def resolve_local_sid_path(self, hvsc_path: str) -> Path | None:
++        """Return the file of a tune in the local HVSC copy, None when it is not there."""
++        if not self.local_hvsc_path:
++            return None
++        root = self.local_hvsc_path.resolve()
++        candidate = (root / hvsc_path.lstrip("/")).resolve()
++        # resolved first, so neither ".." nor a symlink leads out of the collection
++        if not candidate.is_relative_to(root) or not candidate.is_file():
++            return None
++        return candidate
++
++    async def fetch_sid(self, hvsc_path: str) -> bytes:
++        """Download one SID file from the HVSC mirror."""
++        url = self.build_sid_url(hvsc_path)
++        data = bytearray()
++        try:
++            async with self.http_session.get(url, timeout=SID_FETCH_TIMEOUT) as response:
++                if response.status == 404:
++                    raise MediaNotFoundError(f"The HVSC mirror does not have {hvsc_path}")
++                response.raise_for_status()
++                async for chunk in response.content.iter_chunked(CHUNK_BYTES):
++                    data += chunk
++                    if len(data) > MAX_SID_BYTES:
++                        raise AudioError(f"The HVSC mirror sent too much data for {hvsc_path}")
++        except (ClientError, TimeoutError) as err:
++            raise AudioError(f"Could not fetch {hvsc_path} from the HVSC mirror: {err}") from err
++        if not data.startswith((b"PSID", b"RSID")):
++            raise AudioError(f"The HVSC mirror sent no SID file for {hvsc_path}")
++        return bytes(data)
++
++    async def stream(
++        self, hvsc_path: str, subtune: int, duration_seconds: int, seek_seconds: int = 0
++    ) -> AsyncGenerator[bytes]:
++        """
++        Yield a tune as 16-bit stereo PCM while it is being rendered.
++
++        :param hvsc_path: Path of the SID file inside HVSC.
++        :param subtune: The song of the file to play, from 1.
++        :param duration_seconds: How long the tune plays, as a SID does not end by itself.
++        :param seek_seconds: Where to start. The emulator plays up to there too, but at many
++            times playback speed.
++        """
++        local_path = await asyncio.to_thread(self.resolve_local_sid_path, hvsc_path)
++        with tempfile.TemporaryDirectory(prefix="hvsc-") as temp_dir:
++            if local_path is None:
++                local_path = Path(temp_dir, "tune.sid")
++                await asyncio.to_thread(local_path.write_bytes, await self.fetch_sid(hvsc_path))
++            rendered = self._render(local_path, Path(temp_dir), subtune, duration_seconds)
++            try:
++                async for chunk in self._finish(rendered, duration_seconds, seek_seconds):
++                    yield chunk
++            finally:
++                # not left to the garbage collector: closing it ends the emulator
++                await rendered.aclose()
++
++    async def _finish(
++        self, rendered: AsyncGenerator[bytes], duration_seconds: int, seek_seconds: int
++    ) -> AsyncGenerator[bytes]:
++        """Apply the seek, the stereo widening and the fade-out to a render."""
++        total_frames = duration_seconds * SAMPLE_RATE
++        fade_frames = min(total_frames, self.fade_out_seconds * SAMPLE_RATE)
++        skip_frames = min(total_frames, max(0, seek_seconds) * SAMPLE_RATE)
++        widener = StereoWidener(SAMPLE_RATE, self.stereo_width) if self.stereo_width else None
++        frame = 0
++        async for rendered_chunk in rendered:
++            chunk = rendered_chunk
++            start, frame = frame, frame + len(chunk) // FRAME_BYTES
++            if frame <= skip_frames:
++                continue
++            if start < skip_frames:
++                chunk = chunk[(skip_frames - start) * FRAME_BYTES :]
++                start = skip_frames
++            # the emulator plays a fraction of a second longer than asked
++            chunk = chunk[: (total_frames - start) * FRAME_BYTES]
++            if widener is not None:
++                chunk = await asyncio.to_thread(widener.process, chunk)
++            if start + len(chunk) // FRAME_BYTES > total_frames - fade_frames:
++                chunk = await asyncio.to_thread(fade_out, chunk, start, total_frames, fade_frames)
++            if chunk:
++                yield chunk
++            if frame >= total_frames:
++                return
++
++    def _command(
++        self, sid_path: Path, output_path: Path, subtune: int, duration_seconds: int
 +    ) -> list[str]:
-+        """Build a sidplayfp command that writes WAV to the requested file."""
-+        if subtune < 1 or duration_seconds < 1:
-+            raise ValueError("Subtune and duration must be positive")
-+        model_flag = (
-+            "-mof"
-+            if self.chip_model in (SidChipModel.MOS6581R3, SidChipModel.MOS6581R4)
-+            else "-mnf"
-+        )
++        """Return the sidplayfp command that writes a tune to the given path as WAV."""
++        is_6581 = self.chip_model in (SidChipModel.MOS6581R3, SidChipModel.MOS6581R4)
 +        return [
 +            self.emulator_binary,
 +            "--sidlite",
-+            model_flag,
++            "-mof" if is_6581 else "-mnf",
 +            "-s",
-+            f"-f{self.sample_rate}",
++            f"-f{SAMPLE_RATE}",
 +            "-p16",
-+            f"-o{subtune}",
-+            f"-t{duration_seconds}",
-+            f"-w{wav_file_path}",
-+            sid_file_path,
++            f"-o{max(1, subtune)}",
++            f"-t{max(1, duration_seconds)}",
++            f"-w{output_path}",
++            str(sid_path),
 +        ]
 +
-+    def resolve_local_sid_path(self, hvsc_path: str) -> Path | None:
-+        """Resolve an HVSC relative path against the configured local HVSC directory."""
-+        if not self.local_hvsc_path or not self.local_hvsc_path.exists():
-+            return None
-+        relative_path = Path(hvsc_path)
-+        if relative_path.is_absolute() or ".." in relative_path.parts:
-+            return None
-+        root = self.local_hvsc_path.resolve()
-+        candidate = (root / relative_path).resolve()
-+        if not candidate.is_relative_to(root):
-+            return None
-+        return candidate if candidate.is_file() else None
-+
-+    async def fetch_sid(
-+        self, hvsc_path: str, session: aiohttp.ClientSession | None = None
-+    ) -> bytes:
-+        """Download one SID file from the configured HVSC mirror."""
-+        close_session = session is None
-+        session = session or aiohttp.ClientSession()
-+        try:
-+            async with session.get(self.build_sid_url(hvsc_path)) as response:
-+                response.raise_for_status()
-+                data = await response.read()
-+                if len(data) < 4 or data[:4] not in (b"PSID", b"RSID"):
-+                    raise ValueError(
-+                        f"Mirror returned an invalid SID file for {hvsc_path}"
-+                    )
-+                if len(data) > 8 * 1024 * 1024:
-+                    raise ValueError(f"SID file is unexpectedly large: {hvsc_path}")
-+                return data
-+        finally:
-+            if close_session:
-+                await session.close()
-+
-+    async def stream_emulator_audio(
-+        self,
-+        sid_file_path: str,
-+        subtune: int = 1,
-+        duration_seconds: int = 180,
-+        chunk_size: int = 64 * 1024,
++    async def _render(
++        self, sid_path: Path, temp_dir: Path, subtune: int, duration_seconds: int
 +    ) -> AsyncGenerator[bytes]:
-+        """Render a SID to WAV with sidplayfp and stream its output file."""
-+        with tempfile.TemporaryDirectory(prefix="hvsc-") as temp_dir:
-+            wav_path = str(Path(temp_dir) / "render.wav")
-+            cmd = self.build_emulator_command(
-+                sid_file_path, wav_path, subtune, duration_seconds
-+            )
-+            LOGGER.debug("Rendering SID: %s", " ".join(cmd))
-+            proc = await asyncio.create_subprocess_exec(
-+                *cmd,
++        """
++        Yield the PCM of a tune as sidplayfp renders it.
++
++        The output goes through a pipe of its own. Its standard output does not do: the
++        emulator prints its status there, in between the audio.
++        """
++        read_fd, write_fd = os.pipe()
++        # sidplayfp opens its output by name, and appends .wav to a name without a dot
++        output_path = temp_dir / "render.wav"
++        output_path.symlink_to(f"/dev/fd/{write_fd}")
++        command = self._command(sid_path, output_path, subtune, duration_seconds)
++        try:
++            process = await asyncio.create_subprocess_exec(
++                *command,
++                stdin=asyncio.subprocess.DEVNULL,
 +                stdout=asyncio.subprocess.DEVNULL,
 +                stderr=asyncio.subprocess.PIPE,
++                pass_fds=(write_fd,),
 +            )
-+            try:
-+                _, stderr = await proc.communicate()
-+                if proc.returncode:
-+                    LOGGER.error(
-+                        "sidplayfp failed (%s): %s",
-+                        proc.returncode,
-+                        (stderr or b"").decode(errors="replace"),
-+                    )
-+                    raise RuntimeError("sidplayfp could not render this SID file")
-+                wav_file = Path(wav_path)
-+                if not wav_file.is_file():
-+                    raise RuntimeError("sidplayfp did not create its WAV output")
++        except OSError as err:
++            os.close(read_fd)
++            raise AudioError(f"Could not start {self.emulator_binary}: {err}") from err
++        finally:
++            os.close(write_fd)
 +
-+                async def read_audio() -> AsyncGenerator[bytes]:
-+                    rendered = await asyncio.to_thread(wav_file.open, "rb")
-+                    try:
-+                        while chunk := await asyncio.to_thread(
-+                            rendered.read, chunk_size
-+                        ):
-+                            yield chunk
-+                    finally:
-+                        await asyncio.to_thread(rendered.close)
-+
-+                with wave.open(wav_path, "rb") as rendered:
-+                    total_frames = rendered.getnframes()
-+                widened = widen_wav_stream(read_audio(), self.stereo_width)
-+                async for data in fade_wav_stream(
-+                    widened, total_frames, self.fade_out_seconds
-+                ):
-+                    yield data
-+            finally:
-+                if proc.returncode is None:
-+                    proc.terminate()
-+                    with suppress(ProcessLookupError):
-+                        await proc.wait()
-+
-+    async def stream_hvsc_audio(
-+        self,
-+        hvsc_path: str,
-+        subtune: int = 1,
-+        duration_seconds: int = 180,
-+    ) -> AsyncGenerator[bytes]:
-+        """Fetch the selected SID, then render it with sidplayfp."""
-+        with tempfile.TemporaryDirectory(prefix="hvsc-sid-") as temp_dir:
-+            sid_path = Path(temp_dir) / Path(hvsc_path).name
-+            sid_path.write_bytes(await self.fetch_sid(hvsc_path))
-+            async for chunk in self.stream_emulator_audio(
-+                str(sid_path), subtune, duration_seconds
-+            ):
++        assert process.stderr is not None  # for type checking
++        errors = asyncio.create_task(process.stderr.read())
++        reader = asyncio.StreamReader(limit=2 * CHUNK_BYTES)
++        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
++            lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(read_fd, "rb", 0)
++        )
++        try:
++            header = await _read(reader, WAV_HEADER_BYTES)
++            if header and (header[:4] != b"RIFF" or header[36:40] != b"data"):
++                raise AudioError(f"{self.emulator_binary} sent something else than 16-bit WAV")
++            while chunk := await _read(reader, CHUNK_BYTES):
 +                yield chunk
++            if await process.wait() or not header:
++                message = (await errors).decode(errors="replace").strip()
++                raise AudioError(f"sidplayfp could not render {sid_path.name}: {message[-300:]}")
++        finally:
++            transport.close()
++            if process.returncode is None:
++                with suppress(ProcessLookupError):
++                    process.kill()
++                await process.wait()
++            await errors
++
++
++async def _read(reader: asyncio.StreamReader, size: int) -> bytes:
++    """Read the given number of bytes, or what is left before the end."""
++    try:
++        return await reader.readexactly(size)
++    except asyncio.IncompleteReadError as err:
++        return err.partial[: len(err.partial) - len(err.partial) % FRAME_BYTES]
 diff --git a/music_assistant/providers/hvsc/catalog.py b/music_assistant/providers/hvsc/catalog.py
 new file mode 100644
-index 0000000..f0a210c
+index 0000000..88f47b3
 --- /dev/null
 +++ b/music_assistant/providers/hvsc/catalog.py
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,645 @@
 +"""Built-in High Voltage SID Collection catalog and indexing engine."""
 +
 +from __future__ import annotations
 +
-+import logging
 +from dataclasses import dataclass, field
-+from pathlib import Path
-+
-+LOGGER = logging.getLogger(__name__)
 +
 +
 +@dataclass
@@ -291,9 +286,7 @@ index 0000000..f0a210c
 +
 +    item_id: str  # e.g. "Hubbard_Rob"
 +    name: str  # e.g. "Rob Hubbard"
-+    country: str = ""
 +    handle: str = ""
-+    hvsc_dir: str = ""  # e.g. "MUSICIANS/H/Hubbard_Rob"
 +
 +
 +@dataclass
@@ -308,7 +301,6 @@ index 0000000..f0a210c
 +    default_subtune: int = 1
 +    year: str = ""
 +    publisher: str = ""
-+    hvsc_path: str = ""
 +    durations: list[int] = field(default_factory=list)
 +
 +
@@ -318,105 +310,560 @@ index 0000000..f0a210c
 +
 +    item_id: str
 +    name: str
-+    description: str = ""
 +
 +
 +# Pre-populated legendary catalog of C64 SID music
 +BUILTIN_COMPOSERS: list[Composer] = [
-+    Composer("Hubbard_Rob", "Rob Hubbard", "UK", "", "MUSICIANS/H/Hubbard_Rob"),
-+    Composer("Galway_Martin", "Martin Galway", "UK/Ireland", "", "MUSICIANS/G/Galway_Martin"),
-+    Composer("Tel_Jeroen", "Jeroen Tel", "Netherlands", "WAVE", "MUSICIANS/T/Tel_Jeroen"),
-+    Composer("Huelsbeck_Chris", "Chris Hülsbeck", "Germany", "", "MUSICIANS/H/Huelsbeck_Chris"),
-+    Composer("Daglish_Ben", "Ben Daglish", "UK", "Benn", "MUSICIANS/D/Daglish_Ben"),
-+    Composer("Whittaker_David", "David Whittaker", "UK", "", "MUSICIANS/W/Whittaker_David"),
-+    Composer("Follin_Tim", "Tim Follin", "UK", "", "MUSICIANS/F/Follin_Tim"),
-+    Composer("Gray_Matt", "Matt Gray", "UK", "", "MUSICIANS/G/Gray_Matt"),
-+    Composer("Cooksey_Mark", "Mark Cooksey", "UK", "", "MUSICIANS/C/Cooksey_Mark"),
-+    Composer("Ouwehand_Reyn", "Reyn Ouwehand", "Netherlands", "Reyn", "MUSICIANS/O/Ouwehand_Reyn"),
-+    Composer("Bjerregaard_Johannes", "Johannes Bjerregaard", "Denmark", "", "MUSICIANS/B/Bjerregaard_Johannes"),
-+    Composer("Deenen_Charles", "Charles Deenen", "Netherlands", "", "MUSICIANS/D/Deenen_Charles"),
-+    Composer("Brimble_Allister", "Allister Brimble", "UK", "", "MUSICIANS/B/Brimble_Allister"),
-+    Composer("Laxity", "Laxity (Thomas Egeskov Petersen)", "Denmark", "Laxity", "MUSICIANS/L/Laxity"),
-+    Composer("DRAX", "DRAX (Thomas Mogensen)", "Denmark", "DRAX", "MUSICIANS/D/DRAX"),
++    Composer("Hubbard_Rob", "Rob Hubbard"),
++    Composer("Galway_Martin", "Martin Galway"),
++    Composer("Tel_Jeroen", "Jeroen Tel", "WAVE"),
++    Composer("Huelsbeck_Chris", "Chris Hülsbeck"),
++    Composer("Daglish_Ben", "Ben Daglish", "Benn"),
++    Composer("Whittaker_David", "David Whittaker"),
++    Composer("Follin_Tim", "Tim Follin"),
++    Composer("Gray_Matt", "Matt Gray"),
++    Composer("Cooksey_Mark", "Mark Cooksey"),
++    Composer("Ouwehand_Reyn", "Reyn Ouwehand", "Reyn"),
 +]
 +
 +BUILTIN_TUNES: list[Tune] = [
 +    # Rob Hubbard
-+    Tune("MUSICIANS/H/Hubbard_Rob/Commando.sid", "Commando", "Hubbard_Rob", "Rob Hubbard", 3, 1, "1985", "Elite", "MUSICIANS/H/Hubbard_Rob/Commando.sid", [205, 15, 10]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid", "Monty on the Run", "Hubbard_Rob", "Rob Hubbard", 6, 1, "1985", "Gremlin Graphics", "MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid", [346, 17, 10, 10, 10, 10]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Sanxion.sid", "Sanxion", "Hubbard_Rob", "Rob Hubbard", 2, 1, "1986", "Thalamus", "MUSICIANS/H/Hubbard_Rob/Sanxion.sid", [290, 180]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Delta.sid", "Delta", "Hubbard_Rob", "Rob Hubbard", 3, 1, "1987", "Thalamus", "MUSICIANS/H/Hubbard_Rob/Delta.sid", [440, 210, 150]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/International_Karate.sid", "International Karate", "Hubbard_Rob", "Rob Hubbard", 1, 1, "1985", "System 3", "MUSICIANS/H/Hubbard_Rob/International_Karate.sid", [340]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Skate_or_Die.sid", "Skate or Die", "Hubbard_Rob", "Rob Hubbard", 4, 1, "1987", "Electronic Arts", "MUSICIANS/H/Hubbard_Rob/Skate_or_Die.sid", [190, 80, 75, 45]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Crazy_Comets.sid", "Crazy Comets", "Hubbard_Rob", "Rob Hubbard", 2, 1, "1985", "Martech", "MUSICIANS/H/Hubbard_Rob/Crazy_Comets.sid", [240, 60]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Action_Biker.sid", "Action Biker", "Hubbard_Rob", "Rob Hubbard", 3, 1, "1985", "Mastertronic", "MUSICIANS/H/Hubbard_Rob/Action_Biker.sid", [175, 58, 11]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Master_of_Magic.sid", "Master of Magic", "Hubbard_Rob", "Rob Hubbard", 1, 1, "1985", "M.A.D.", "MUSICIANS/H/Hubbard_Rob/Master_of_Magic.sid", [330]),
-+    Tune("MUSICIANS/H/Hubbard_Rob/Nemesis_the_Warlock.sid", "Nemesis the Warlock", "Hubbard_Rob", "Rob Hubbard", 1, 1, "1987", "Martech", "MUSICIANS/H/Hubbard_Rob/Nemesis_the_Warlock.sid", [315]),
-+
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Commando.sid",
++        "Commando",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        3,
++        1,
++        "1985",
++        "Elite",
++        [205, 15, 10],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid",
++        "Monty on the Run",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        6,
++        1,
++        "1985",
++        "Gremlin Graphics",
++        [346, 17, 10, 10, 10, 10],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Sanxion.sid",
++        "Sanxion",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        2,
++        1,
++        "1986",
++        "Thalamus",
++        [290, 180],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Delta.sid",
++        "Delta",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        3,
++        1,
++        "1987",
++        "Thalamus",
++        [440, 210, 150],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/International_Karate.sid",
++        "International Karate",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        1,
++        1,
++        "1985",
++        "System 3",
++        [340],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Skate_or_Die.sid",
++        "Skate or Die",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        4,
++        1,
++        "1987",
++        "Electronic Arts",
++        [190, 80, 75, 45],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Crazy_Comets.sid",
++        "Crazy Comets",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        2,
++        1,
++        "1985",
++        "Martech",
++        [240, 60],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Action_Biker.sid",
++        "Action Biker",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        3,
++        1,
++        "1985",
++        "Mastertronic",
++        [175, 58, 11],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Master_of_Magic.sid",
++        "Master of Magic",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        1,
++        1,
++        "1985",
++        "M.A.D.",
++        [330],
++    ),
++    Tune(
++        "MUSICIANS/H/Hubbard_Rob/Nemesis_the_Warlock.sid",
++        "Nemesis the Warlock",
++        "Hubbard_Rob",
++        "Rob Hubbard",
++        1,
++        1,
++        "1987",
++        "Martech",
++        [315],
++    ),
 +    # Martin Galway
-+    Tune("MUSICIANS/G/Galway_Martin/Comic_Bakery.sid", "Comic Bakery", "Galway_Martin", "Martin Galway", 5, 1, "1986", "Imagine", "MUSICIANS/G/Galway_Martin/Comic_Bakery.sid", [192, 60, 45, 30, 20]),
-+    Tune("MUSICIANS/G/Galway_Martin/Wizball.sid", "Wizball", "Galway_Martin", "Martin Galway", 7, 1, "1987", "Ocean", "MUSICIANS/G/Galway_Martin/Wizball.sid", [385, 180, 120, 60, 45, 30, 15]),
-+    Tune("MUSICIANS/G/Galway_Martin/Rambo_First_Blood_Part_II.sid", "Rambo: First Blood Part II", "Galway_Martin", "Martin Galway", 3, 1, "1985", "Ocean", "MUSICIANS/G/Galway_Martin/Rambo_First_Blood_Part_II.sid", [310, 150, 40]),
-+    Tune("MUSICIANS/G/Galway_Martin/Arkanoid.sid", "Arkanoid", "Galway_Martin", "Martin Galway", 3, 1, "1987", "Imagine", "MUSICIANS/G/Galway_Martin/Arkanoid.sid", [185, 30, 15]),
-+    Tune("MUSICIANS/G/Galway_Martin/Green_Beret.sid", "Green Beret", "Galway_Martin", "Martin Galway", 6, 1, "1986", "Imagine", "MUSICIANS/G/Galway_Martin/Green_Beret.sid", [200, 180, 160, 40, 20, 10]),
-+    Tune("MUSICIANS/G/Galway_Martin/Parallax.sid", "Parallax", "Galway_Martin", "Martin Galway", 2, 1, "1986", "Ocean", "MUSICIANS/G/Galway_Martin/Parallax.sid", [420, 190]),
-+    Tune("MUSICIANS/G/Galway_Martin/Miami_Vice.sid", "Miami Vice", "Galway_Martin", "Martin Galway", 1, 1, "1986", "Ocean", "MUSICIANS/G/Galway_Martin/Miami_Vice.sid", [280]),
-+
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Comic_Bakery.sid",
++        "Comic Bakery",
++        "Galway_Martin",
++        "Martin Galway",
++        5,
++        1,
++        "1986",
++        "Imagine",
++        [192, 60, 45, 30, 20],
++    ),
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Wizball.sid",
++        "Wizball",
++        "Galway_Martin",
++        "Martin Galway",
++        7,
++        1,
++        "1987",
++        "Ocean",
++        [385, 180, 120, 60, 45, 30, 15],
++    ),
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Rambo_First_Blood_Part_II.sid",
++        "Rambo: First Blood Part II",
++        "Galway_Martin",
++        "Martin Galway",
++        3,
++        1,
++        "1985",
++        "Ocean",
++        [310, 150, 40],
++    ),
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Arkanoid.sid",
++        "Arkanoid",
++        "Galway_Martin",
++        "Martin Galway",
++        3,
++        1,
++        "1987",
++        "Imagine",
++        [185, 30, 15],
++    ),
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Green_Beret.sid",
++        "Green Beret",
++        "Galway_Martin",
++        "Martin Galway",
++        6,
++        1,
++        "1986",
++        "Imagine",
++        [200, 180, 160, 40, 20, 10],
++    ),
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Parallax.sid",
++        "Parallax",
++        "Galway_Martin",
++        "Martin Galway",
++        2,
++        1,
++        "1986",
++        "Ocean",
++        [420, 190],
++    ),
++    Tune(
++        "MUSICIANS/G/Galway_Martin/Miami_Vice.sid",
++        "Miami Vice",
++        "Galway_Martin",
++        "Martin Galway",
++        1,
++        1,
++        "1986",
++        "Ocean",
++        [280],
++    ),
 +    # Jeroen Tel (Maniacs of Noise)
-+    Tune("MUSICIANS/T/Tel_Jeroen/Cybernoid.sid", "Cybernoid", "Tel_Jeroen", "Jeroen Tel", 3, 1, "1988", "Hewson", "MUSICIANS/T/Tel_Jeroen/Cybernoid.sid", [285, 60, 30]),
-+    Tune("MUSICIANS/T/Tel_Jeroen/Cybernoid_II.sid", "Cybernoid II", "Tel_Jeroen", "Jeroen Tel", 3, 1, "1988", "Hewson", "MUSICIANS/T/Tel_Jeroen/Cybernoid_II.sid", [310, 75, 40]),
-+    Tune("MUSICIANS/T/Tel_Jeroen/Myth.sid", "Myth: History in the Making", "Tel_Jeroen", "Jeroen Tel", 4, 1, "1989", "System 3", "MUSICIANS/T/Tel_Jeroen/Myth.sid", [345, 120, 80, 45]),
-+    Tune("MUSICIANS/T/Tel_Jeroen/Turbo_Outrun.sid", "Turbo Outrun", "Tel_Jeroen", "Jeroen Tel", 6, 1, "1989", "Sega/US Gold", "MUSICIANS/T/Tel_Jeroen/Turbo_Outrun.sid", [290, 260, 240, 180, 60, 30]),
-+    Tune("MUSICIANS/T/Tel_Jeroen/Supremacy.sid", "Supremacy", "Tel_Jeroen", "Jeroen Tel", 3, 1, "1990", "Virgin", "MUSICIANS/T/Tel_Jeroen/Supremacy.sid", [320, 110, 45]),
-+    Tune("MUSICIANS/T/Tel_Jeroen/Hawkeye.sid", "Hawkeye", "Tel_Jeroen", "Jeroen Tel", 3, 1, "1988", "Thalamus", "MUSICIANS/T/Tel_Jeroen/Hawkeye.sid", [270, 90, 50]),
-+    Tune("MUSICIANS/T/Tel_Jeroen/Eliminator.sid", "Eliminator", "Tel_Jeroen", "Jeroen Tel", 2, 1, "1988", "Hewson", "MUSICIANS/T/Tel_Jeroen/Eliminator.sid", [240, 60]),
-+
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Cybernoid.sid",
++        "Cybernoid",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        3,
++        1,
++        "1988",
++        "Hewson",
++        [285, 60, 30],
++    ),
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Cybernoid_II.sid",
++        "Cybernoid II",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        3,
++        1,
++        "1988",
++        "Hewson",
++        [310, 75, 40],
++    ),
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Myth.sid",
++        "Myth: History in the Making",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        4,
++        1,
++        "1989",
++        "System 3",
++        [345, 120, 80, 45],
++    ),
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Turbo_Outrun.sid",
++        "Turbo Outrun",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        6,
++        1,
++        "1989",
++        "Sega/US Gold",
++        [290, 260, 240, 180, 60, 30],
++    ),
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Supremacy.sid",
++        "Supremacy",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        3,
++        1,
++        "1990",
++        "Virgin",
++        [320, 110, 45],
++    ),
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Hawkeye.sid",
++        "Hawkeye",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        3,
++        1,
++        "1988",
++        "Thalamus",
++        [270, 90, 50],
++    ),
++    Tune(
++        "MUSICIANS/T/Tel_Jeroen/Eliminator.sid",
++        "Eliminator",
++        "Tel_Jeroen",
++        "Jeroen Tel",
++        2,
++        1,
++        "1988",
++        "Hewson",
++        [240, 60],
++    ),
 +    # Chris Hülsbeck
-+    Tune("MUSICIANS/H/Huelsbeck_Chris/Great_Giana_Sisters.sid", "The Great Giana Sisters", "Huelsbeck_Chris", "Chris Hülsbeck", 8, 1, "1987", "Rainbow Arts", "MUSICIANS/H/Huelsbeck_Chris/Great_Giana_Sisters.sid", [270, 240, 210, 180, 90, 60, 30, 15]),
-+    Tune("MUSICIANS/H/Huelsbeck_Chris/Turrican.sid", "Turrican", "Huelsbeck_Chris", "Chris Hülsbeck", 11, 1, "1990", "Rainbow Arts", "MUSICIANS/H/Huelsbeck_Chris/Turrican.sid", [310, 260, 240, 210, 190, 180, 150, 120, 90, 45, 20]),
-+    Tune("MUSICIANS/H/Huelsbeck_Chris/Turrican_II.sid", "Turrican II: The Final Fight", "Huelsbeck_Chris", "Chris Hülsbeck", 12, 1, "1991", "Rainbow Arts", "MUSICIANS/H/Huelsbeck_Chris/Turrican_II.sid", [350, 300, 280, 240, 220, 200, 180, 150, 120, 90, 60, 30]),
-+    Tune("MUSICIANS/H/Huelsbeck_Chris/Katakis.sid", "Katakis", "Huelsbeck_Chris", "Chris Hülsbeck", 14, 1, "1988", "Rainbow Arts", "MUSICIANS/H/Huelsbeck_Chris/Katakis.sid", [260, 220, 210, 190, 180, 160, 150, 140, 120, 90, 60, 45, 30, 15]),
-+    Tune("MUSICIANS/H/Huelsbeck_Chris/R-Type.sid", "R-Type", "Huelsbeck_Chris", "Chris Hülsbeck", 4, 1, "1988", "Rainbow Arts", "MUSICIANS/H/Huelsbeck_Chris/R-Type.sid", [230, 180, 140, 30]),
-+
++    Tune(
++        "MUSICIANS/H/Huelsbeck_Chris/Great_Giana_Sisters.sid",
++        "The Great Giana Sisters",
++        "Huelsbeck_Chris",
++        "Chris Hülsbeck",
++        8,
++        1,
++        "1987",
++        "Rainbow Arts",
++        [270, 240, 210, 180, 90, 60, 30, 15],
++    ),
++    Tune(
++        "MUSICIANS/H/Huelsbeck_Chris/Turrican.sid",
++        "Turrican",
++        "Huelsbeck_Chris",
++        "Chris Hülsbeck",
++        11,
++        1,
++        "1990",
++        "Rainbow Arts",
++        [310, 260, 240, 210, 190, 180, 150, 120, 90, 45, 20],
++    ),
++    Tune(
++        "MUSICIANS/H/Huelsbeck_Chris/Turrican_II.sid",
++        "Turrican II: The Final Fight",
++        "Huelsbeck_Chris",
++        "Chris Hülsbeck",
++        12,
++        1,
++        "1991",
++        "Rainbow Arts",
++        [350, 300, 280, 240, 220, 200, 180, 150, 120, 90, 60, 30],
++    ),
++    Tune(
++        "MUSICIANS/H/Huelsbeck_Chris/Katakis.sid",
++        "Katakis",
++        "Huelsbeck_Chris",
++        "Chris Hülsbeck",
++        14,
++        1,
++        "1988",
++        "Rainbow Arts",
++        [260, 220, 210, 190, 180, 160, 150, 140, 120, 90, 60, 45, 30, 15],
++    ),
++    Tune(
++        "MUSICIANS/H/Huelsbeck_Chris/R-Type.sid",
++        "R-Type",
++        "Huelsbeck_Chris",
++        "Chris Hülsbeck",
++        4,
++        1,
++        "1988",
++        "Rainbow Arts",
++        [230, 180, 140, 30],
++    ),
 +    # Ben Daglish
-+    Tune("MUSICIANS/D/Daglish_Ben/Last_Ninja.sid", "The Last Ninja (Wastelands)", "Daglish_Ben", "Ben Daglish", 11, 1, "1987", "System 3", "MUSICIANS/D/Daglish_Ben/Last_Ninja.sid", [320, 290, 250, 210, 180, 150, 120, 90, 60, 30, 20]),
-+    Tune("MUSICIANS/D/Daglish_Ben/Trap.sid", "Trap", "Daglish_Ben", "Ben Daglish", 3, 1, "1986", "Alligata", "MUSICIANS/D/Daglish_Ben/Trap.sid", [280, 150, 60]),
-+    Tune("MUSICIANS/D/Daglish_Ben/Deflektor.sid", "Deflektor", "Daglish_Ben", "Ben Daglish", 2, 1, "1987", "Gremlin Graphics", "MUSICIANS/D/Daglish_Ben/Deflektor.sid", [310, 90]),
-+    Tune("MUSICIANS/D/Daglish_Ben/Wilderness.sid", "The Wilderness (Last Ninja)", "Daglish_Ben", "Ben Daglish", 2, 1, "1987", "System 3", "MUSICIANS/D/Daglish_Ben/Wilderness.sid", [340, 120]),
-+
++    Tune(
++        "MUSICIANS/D/Daglish_Ben/Last_Ninja.sid",
++        "The Last Ninja (Wastelands)",
++        "Daglish_Ben",
++        "Ben Daglish",
++        11,
++        1,
++        "1987",
++        "System 3",
++        [320, 290, 250, 210, 180, 150, 120, 90, 60, 30, 20],
++    ),
++    Tune(
++        "MUSICIANS/D/Daglish_Ben/Trap.sid",
++        "Trap",
++        "Daglish_Ben",
++        "Ben Daglish",
++        3,
++        1,
++        "1986",
++        "Alligata",
++        [280, 150, 60],
++    ),
++    Tune(
++        "MUSICIANS/D/Daglish_Ben/Deflektor.sid",
++        "Deflektor",
++        "Daglish_Ben",
++        "Ben Daglish",
++        2,
++        1,
++        "1987",
++        "Gremlin Graphics",
++        [310, 90],
++    ),
++    Tune(
++        "MUSICIANS/D/Daglish_Ben/Wilderness.sid",
++        "The Wilderness (Last Ninja)",
++        "Daglish_Ben",
++        "Ben Daglish",
++        2,
++        1,
++        "1987",
++        "System 3",
++        [340, 120],
++    ),
 +    # David Whittaker
-+    Tune("MUSICIANS/W/Whittaker_David/Glider_Rider.sid", "Glider Rider", "Whittaker_David", "David Whittaker", 2, 1, "1986", "Quicksilva", "MUSICIANS/W/Whittaker_David/Glider_Rider.sid", [380, 90]),
-+    Tune("MUSICIANS/W/Whittaker_David/Speedball.sid", "Speedball", "Whittaker_David", "David Whittaker", 3, 1, "1988", "Image Works", "MUSICIANS/W/Whittaker_David/Speedball.sid", [250, 120, 45]),
-+    Tune("MUSICIANS/W/Whittaker_David/Armageddon_Man.sid", "The Armageddon Man", "Whittaker_David", "David Whittaker", 1, 1, "1987", "Martech", "MUSICIANS/W/Whittaker_David/Armageddon_Man.sid", [410]),
-+    Tune("MUSICIANS/W/Whittaker_David/Lazy_Jones.sid", "Lazy Jones", "Whittaker_David", "David Whittaker", 21, 1, "1984", "Terminal", "MUSICIANS/W/Whittaker_David/Lazy_Jones.sid", [180, 30, 25, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]),
-+
++    Tune(
++        "MUSICIANS/W/Whittaker_David/Glider_Rider.sid",
++        "Glider Rider",
++        "Whittaker_David",
++        "David Whittaker",
++        2,
++        1,
++        "1986",
++        "Quicksilva",
++        [380, 90],
++    ),
++    Tune(
++        "MUSICIANS/W/Whittaker_David/Speedball.sid",
++        "Speedball",
++        "Whittaker_David",
++        "David Whittaker",
++        3,
++        1,
++        "1988",
++        "Image Works",
++        [250, 120, 45],
++    ),
++    Tune(
++        "MUSICIANS/W/Whittaker_David/Armageddon_Man.sid",
++        "The Armageddon Man",
++        "Whittaker_David",
++        "David Whittaker",
++        1,
++        1,
++        "1987",
++        "Martech",
++        [410],
++    ),
++    Tune(
++        "MUSICIANS/W/Whittaker_David/Lazy_Jones.sid",
++        "Lazy Jones",
++        "Whittaker_David",
++        "David Whittaker",
++        21,
++        1,
++        "1984",
++        "Terminal",
++        [180, 30, 25, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20],
++    ),
 +    # Tim Follin
-+    Tune("MUSICIANS/F/Follin_Tim/Ghouls_n_Ghosts.sid", "Ghouls 'n Ghosts", "Follin_Tim", "Tim Follin", 7, 1, "1989", "US Gold/Capcom", "MUSICIANS/F/Follin_Tim/Ghouls_n_Ghosts.sid", [360, 280, 240, 190, 120, 60, 30]),
-+    Tune("MUSICIANS/F/Follin_Tim/Bionic_Commando.sid", "Bionic Commando", "Follin_Tim", "Tim Follin", 5, 1, "1988", "Go!", "MUSICIANS/F/Follin_Tim/Bionic_Commando.sid", [320, 210, 180, 90, 30]),
-+    Tune("MUSICIANS/F/Follin_Tim/LED_Storm.sid", "LED Storm", "Follin_Tim", "Tim Follin", 6, 1, "1989", "Go!", "MUSICIANS/F/Follin_Tim/LED_Storm.sid", [340, 260, 190, 150, 80, 30]),
-+
++    Tune(
++        "MUSICIANS/F/Follin_Tim/Ghouls_n_Ghosts.sid",
++        "Ghouls 'n Ghosts",
++        "Follin_Tim",
++        "Tim Follin",
++        7,
++        1,
++        "1989",
++        "US Gold/Capcom",
++        [360, 280, 240, 190, 120, 60, 30],
++    ),
++    Tune(
++        "MUSICIANS/F/Follin_Tim/Bionic_Commando.sid",
++        "Bionic Commando",
++        "Follin_Tim",
++        "Tim Follin",
++        5,
++        1,
++        "1988",
++        "Go!",
++        [320, 210, 180, 90, 30],
++    ),
++    Tune(
++        "MUSICIANS/F/Follin_Tim/LED_Storm.sid",
++        "LED Storm",
++        "Follin_Tim",
++        "Tim Follin",
++        6,
++        1,
++        "1989",
++        "Go!",
++        [340, 260, 190, 150, 80, 30],
++    ),
 +    # Matt Gray
-+    Tune("MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid", "Last Ninja 2: Central Park", "Gray_Matt", "Matt Gray", 12, 1, "1988", "System 3", "MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid", [370, 330, 310, 290, 270, 250, 220, 180, 150, 120, 90, 45]),
-+    Tune("MUSICIANS/G/Gray_Matt/Dominator.sid", "Dominator", "Gray_Matt", "Matt Gray", 3, 1, "1989", "System 3", "MUSICIANS/G/Gray_Matt/Dominator.sid", [320, 180, 60]),
-+
++    Tune(
++        "MUSICIANS/G/Gray_Matt/Last_Ninja_2.sid",
++        "Last Ninja 2: Central Park",
++        "Gray_Matt",
++        "Matt Gray",
++        12,
++        1,
++        "1988",
++        "System 3",
++        [370, 330, 310, 290, 270, 250, 220, 180, 150, 120, 90, 45],
++    ),
++    Tune(
++        "MUSICIANS/G/Gray_Matt/Dominator.sid",
++        "Dominator",
++        "Gray_Matt",
++        "Matt Gray",
++        3,
++        1,
++        "1989",
++        "System 3",
++        [320, 180, 60],
++    ),
 +    # Mark Cooksey
-+    Tune("MUSICIANS/C/Cooksey_Mark/Ghosts_n_Goblins.sid", "Ghosts 'n Goblins", "Cooksey_Mark", "Mark Cooksey", 4, 1, "1986", "Elite", "MUSICIANS/C/Cooksey_Mark/Ghosts_n_Goblins.sid", [280, 120, 60, 20]),
-+    Tune("MUSICIANS/C/Cooksey_Mark/Paperboy.sid", "Paperboy", "Cooksey_Mark", "Mark Cooksey", 3, 1, "1986", "Elite", "MUSICIANS/C/Cooksey_Mark/Paperboy.sid", [220, 90, 30]),
-+    Tune("MUSICIANS/C/Cooksey_Mark/Bomb_Jack.sid", "Bomb Jack", "Cooksey_Mark", "Mark Cooksey", 5, 1, "1986", "Elite", "MUSICIANS/C/Cooksey_Mark/Bomb_Jack.sid", [190, 150, 120, 60, 20]),
-+
++    Tune(
++        "MUSICIANS/C/Cooksey_Mark/Ghosts_n_Goblins.sid",
++        "Ghosts 'n Goblins",
++        "Cooksey_Mark",
++        "Mark Cooksey",
++        4,
++        1,
++        "1986",
++        "Elite",
++        [280, 120, 60, 20],
++    ),
++    Tune(
++        "MUSICIANS/C/Cooksey_Mark/Paperboy.sid",
++        "Paperboy",
++        "Cooksey_Mark",
++        "Mark Cooksey",
++        3,
++        1,
++        "1986",
++        "Elite",
++        [220, 90, 30],
++    ),
++    Tune(
++        "MUSICIANS/C/Cooksey_Mark/Bomb_Jack.sid",
++        "Bomb Jack",
++        "Cooksey_Mark",
++        "Mark Cooksey",
++        5,
++        1,
++        "1986",
++        "Elite",
++        [190, 150, 120, 60, 20],
++    ),
 +    # Reyn Ouwehand
-+    Tune("MUSICIANS/O/Ouwehand_Reyn/Flimbos_Quest.sid", "Flimbo's Quest", "Ouwehand_Reyn", "Reyn Ouwehand", 6, 1, "1990", "System 3", "MUSICIANS/O/Ouwehand_Reyn/Flimbos_Quest.sid", [330, 290, 250, 180, 90, 45]),
-+    Tune("MUSICIANS/O/Ouwehand_Reyn/Last_Ninja_3.sid", "Last Ninja 3", "Ouwehand_Reyn", "Reyn Ouwehand", 8, 1, "1991", "System 3", "MUSICIANS/O/Ouwehand_Reyn/Last_Ninja_3.sid", [360, 310, 280, 240, 190, 150, 90, 40]),
++    Tune(
++        "MUSICIANS/O/Ouwehand_Reyn/Flimbos_Quest.sid",
++        "Flimbo's Quest",
++        "Ouwehand_Reyn",
++        "Reyn Ouwehand",
++        6,
++        1,
++        "1990",
++        "System 3",
++        [330, 290, 250, 180, 90, 45],
++    ),
++    Tune(
++        "MUSICIANS/O/Ouwehand_Reyn/Last_Ninja_3.sid",
++        "Last Ninja 3",
++        "Ouwehand_Reyn",
++        "Reyn Ouwehand",
++        8,
++        1,
++        "1991",
++        "System 3",
++        [360, 310, 280, 240, 190, 150, 90, 40],
++    ),
 +]
 +
 +
 +class HvscCatalog:
 +    """Provides categorized access and fast search to HVSC music metadata."""
 +
-+    def __init__(self, local_hvsc_path: str | Path | None = None) -> None:
++    def __init__(self) -> None:
++        """Initialize the catalog from the built-in composers and tunes."""
 +        self.composers: dict[str, Composer] = {c.item_id: c for c in BUILTIN_COMPOSERS}
 +        self.tunes: dict[str, Tune] = {t.item_id: t for t in BUILTIN_TUNES}
-+        self.local_hvsc_path = Path(local_hvsc_path) if local_hvsc_path else None
 +
 +    def get_featured_composers(self) -> list[Composer]:
 +        """Return list of featured legendary C64 composers."""
@@ -432,7 +879,7 @@ index 0000000..f0a210c
 +
 +    def get_tune(self, tune_id: str) -> Tune | None:
 +        """Find tune by item ID."""
-+        clean_id = tune_id.split("#")[0]
++        clean_id = tune_id.split("#", maxsplit=1)[0]
 +        return self.tunes.get(clean_id)
 +
 +    def get_tunes_by_composer(self, composer_id: str) -> list[Tune]:
@@ -442,10 +889,10 @@ index 0000000..f0a210c
 +    def browse_root(self) -> list[CatalogBrowseFolder]:
 +        """Return top-level categories for Music Assistant browser."""
 +        return [
-+            CatalogBrowseFolder("featured", "🌟 Featured Composers", "Legendary SID composers (Rob Hubbard, Martin Galway, Chris Hülsbeck, Jeroen Tel, ...)"),
-+            CatalogBrowseFolder("top100", "🏆 Top Legendary SID Tunes", "The most iconic Commodore 64 game and demo tunes of all time"),
-+            CatalogBrowseFolder("musicians", "👨‍🎤 Musicians A-Z", "Browse composers by alphabetical letter"),
-+            CatalogBrowseFolder("games", "🎮 Games Soundtracks", "Commodore 64 game music collection"),
++            CatalogBrowseFolder("featured", "🌟 Featured Composers"),
++            CatalogBrowseFolder("top100", "🏆 Top Legendary SID Tunes"),
++            CatalogBrowseFolder("musicians", "👨‍🎤 Musicians A-Z"),
++            CatalogBrowseFolder("games", "🎮 Games Soundtracks"),
 +        ]
 +
 +    def browse_musicians_letter(self, letter: str) -> list[Composer]:
@@ -453,36 +900,35 @@ index 0000000..f0a210c
 +        let = letter.upper()
 +        return [c for c in self.composers.values() if c.item_id.upper().startswith(let)]
 +
-+    def search(self, query: str) -> dict[str, list[Composer | Tune]]:
-+        """Search composers and tune titles matching the query string."""
++    def search(self, query: str) -> tuple[list[Composer], list[Tune]]:
++        """Return the composers and the tunes that match a query."""
 +        q = query.lower().strip()
-+        matched_artists = [
-+            c for c in self.composers.values()
-+            if q in c.name.lower() or q in c.item_id.lower() or (c.handle and q in c.handle.lower())
++        composers = [
++            composer
++            for composer in self.composers.values()
++            if q in composer.name.lower()
++            or q in composer.item_id.lower()
++            or q in composer.handle.lower()
 +        ]
-+        matched_tracks = [
-+            t for t in self.tunes.values()
-+            if q in t.title.lower() or q in t.composer_name.lower() or q in t.publisher.lower()
++        tunes = [
++            tune
++            for tune in self.tunes.values()
++            if q in tune.title.lower()
++            or q in tune.composer_name.lower()
++            or q in tune.publisher.lower()
 +        ]
-+        return {
-+            "artists": matched_artists,
-+            "tracks": matched_tracks,
-+        }
++        return composers, tunes
 diff --git a/music_assistant/providers/hvsc/constants.py b/music_assistant/providers/hvsc/constants.py
 new file mode 100644
-index 0000000..a0f204f
+index 0000000..6a25c6d
 --- /dev/null
 +++ b/music_assistant/providers/hvsc/constants.py
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,31 @@
 +"""Constants for the High Voltage SID Collection (HVSC) provider."""
 +
 +from __future__ import annotations
 +
-+from enum import Enum
-+
-+DOMAIN = "hvsc"
-+PROVIDER_NAME = "High Voltage SID Collection"
-+PROVIDER_VERSION = "1.0.0"
++from enum import StrEnum
 +
 +# Configuration Keys
 +CONF_SID_CHIP = "sid_chip"
@@ -498,11 +944,12 @@ index 0000000..a0f204f
 +DEFAULT_DURATION_SECONDS = 180
 +DEFAULT_EMULATOR_CMD = "sidplayfp"
 +DEFAULT_STEREO_WIDTH = 0
-+DEFAULT_SAMPLE_RATE = 44100
 +DEFAULT_FADE_OUT_SECONDS = 4
 +
++SAMPLE_RATE = 44100
 +
-+class SidChipModel(str, Enum):
++
++class SidChipModel(StrEnum):
 +    """Commodore 64 Sound Interface Device chip model."""
 +
 +    MOS6581R3 = "MOS6581R3"  # Gritty, warm, early C64 analog filter
@@ -528,23 +975,21 @@ index 0000000..2a5ff4c
 +}
 diff --git a/music_assistant/providers/hvsc/provider.py b/music_assistant/providers/hvsc/provider.py
 new file mode 100644
-index 0000000..72f5050
+index 0000000..5b92018
 --- /dev/null
 +++ b/music_assistant/providers/hvsc/provider.py
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,407 @@
 +"""Music Assistant Provider implementation for High Voltage SID Collection (HVSC)."""
 +
 +from __future__ import annotations
 +
-+import logging
 +from collections.abc import AsyncGenerator, Sequence
-+from datetime import datetime
-+from typing import TYPE_CHECKING, Any
++from datetime import UTC, datetime
++from typing import TYPE_CHECKING
 +
 +from music_assistant_models.config_entries import (
 +    ConfigEntry,
 +    ConfigValueOption,
-+    ConfigValueType,
 +)
 +from music_assistant_models.enums import (
 +    ConfigEntryType,
@@ -568,7 +1013,9 @@ index 0000000..72f5050
 +)
 +from music_assistant_models.streamdetails import StreamDetails
 +
-+from .audio_engine import AudioEngine, SidChipModel
++from music_assistant.models.music_provider import MusicProvider
++
++from .audio_engine import AudioEngine
 +from .catalog import Composer, HvscCatalog, Tune
 +from .constants import (
 +    CONF_DEFAULT_DURATION,
@@ -583,112 +1030,38 @@ index 0000000..72f5050
 +    DEFAULT_FADE_OUT_SECONDS,
 +    DEFAULT_HVSC_BASE_URL,
 +    DEFAULT_STEREO_WIDTH,
++    SAMPLE_RATE,
++    SidChipModel,
 +)
 +
 +if TYPE_CHECKING:
 +    from music_assistant_models.config_entries import ProviderConfig
 +    from music_assistant_models.provider import ProviderManifest
 +
-+LOGGER = logging.getLogger(__name__)
++    from music_assistant import MusicAssistant
 +
 +SUPPORTED_FEATURES = {
 +    ProviderFeature.BROWSE,
 +    ProviderFeature.SEARCH,
-+    ProviderFeature.SIMILAR_TRACKS,
 +}
-+
-+# Dynamic base class: inherit from real MusicProvider if inside Music Assistant,
-+# else provide a standalone shim for unit testing and independent usage.
-+try:
-+    from music_assistant.models.music_provider import MusicProvider
-+except ImportError:
-+
-+    class MusicProvider:  # type: ignore[no-redef]
-+        """Shim for MusicProvider when running outside Music Assistant server."""
-+
-+        def __init__(
-+            self,
-+            mass: Any,
-+            manifest: ProviderManifest,
-+            config: ProviderConfig,
-+            supported_features: set[ProviderFeature] | None = None,
-+        ) -> None:
-+            self.mass = mass
-+            self.manifest = manifest
-+            self.config = config
-+            self.supported_features = supported_features or SUPPORTED_FEATURES
-+            self.domain = manifest.domain
-+            self.instance_id = config.instance_id
 +
 +
 +class HvscProvider(MusicProvider):
 +    """High Voltage SID Collection Music Provider for Music Assistant."""
 +
++    audio_engine: AudioEngine
++
 +    def __init__(
 +        self,
-+        mass: Any,
++        mass: MusicAssistant,
 +        manifest: ProviderManifest,
 +        config: ProviderConfig,
-+        supported_features: set[ProviderFeature] | None = None,
 +    ) -> None:
-+        super().__init__(
-+            mass, manifest, config, supported_features or SUPPORTED_FEATURES
-+        )
++        """Initialize the provider."""
++        super().__init__(mass, manifest, config, SUPPORTED_FEATURES)
 +        self.catalog = HvscCatalog()
-+        self._init_audio_engine()
 +
-+    def _get_config_value(self, key: str, default: Any = None) -> Any:
-+        """Safely retrieve a configuration value whether config is ProviderConfig or dict."""
-+        val = None
-+        if hasattr(self.config, "get_value"):
-+            try:
-+                val = self.config.get_value(key)
-+            except (KeyError, AttributeError, TypeError):
-+                val = None
-+        if val is None:
-+            cfg_values = getattr(self.config, "values", {}) or {}
-+            raw = cfg_values.get(key)
-+            if raw is not None:
-+                if hasattr(raw, "value"):
-+                    val = raw.value
-+                else:
-+                    val = raw
-+        if val is None:
-+            return default
-+        if hasattr(val, "value"):
-+            configured_value = val.value
-+            val = (
-+                configured_value
-+                if configured_value is not None
-+                else getattr(val, "default_value", default)
-+            )
-+        return val if val is not None else default
-+
-+    def _init_audio_engine(self) -> None:
-+        """Initialize or update the audio engine using current configuration values."""
-+        base_url = self._get_config_value(CONF_HVSC_URL, DEFAULT_HVSC_BASE_URL)
-+        chip_model = self._get_config_value(CONF_SID_CHIP, SidChipModel.MOS6581R3.value)
-+        emulator_cmd = self._get_config_value(CONF_EMULATOR_CMD, DEFAULT_EMULATOR_CMD)
-+        local_path = self._get_config_value(CONF_LOCAL_HVSC_PATH, None)
-+
-+        self.audio_engine = AudioEngine(
-+            base_url=base_url,
-+            chip_model=chip_model,
-+            emulator_binary=emulator_cmd,
-+            local_hvsc_path=local_path,
-+            stereo_width=self._get_config_value(
-+                CONF_STEREO_WIDTH, DEFAULT_STEREO_WIDTH
-+            ),
-+            fade_out_seconds=self._get_config_value(
-+                CONF_FADE_OUT_DURATION, DEFAULT_FADE_OUT_SECONDS
-+            ),
-+        )
-+
-+    async def get_config_entries(
-+        self,
-+        action: str | None = None,
-+        values: dict[str, ConfigValueType] | None = None,
-+    ) -> tuple[ConfigEntry, ...]:
++    async def get_config_entries(self) -> tuple[ConfigEntry, ...]:
 +        """Return configuration entries exposed to the Music Assistant settings UI."""
 +        return (
 +            ConfigEntry(
@@ -771,9 +1144,18 @@ index 0000000..72f5050
 +        )
 +
 +    async def handle_async_init(self) -> None:
-+        """Handle asynchronous initialization when loaded into Music Assistant."""
-+        self._init_audio_engine()
-+        LOGGER.info("High Voltage SID Collection provider initialized successfully.")
++        """Set up the renderer with the configured options."""
++        self.audio_engine = AudioEngine(
++            http_session=self.mass.http_session,
++            # an emptied text field means the default
++            base_url=self.get_config_value(CONF_HVSC_URL, return_type=str) or DEFAULT_HVSC_BASE_URL,
++            chip_model=SidChipModel(self.get_config_value(CONF_SID_CHIP, return_type=str)),
++            emulator_binary=self.get_config_value(CONF_EMULATOR_CMD, return_type=str)
++            or DEFAULT_EMULATOR_CMD,
++            local_hvsc_path=self.get_config_value(CONF_LOCAL_HVSC_PATH, return_type=str),
++            stereo_width=self.get_config_value(CONF_STEREO_WIDTH, return_type=int),
++            fade_out_seconds=self.get_config_value(CONF_FADE_OUT_DURATION, return_type=int),
++        )
 +
 +    async def search(
 +        self,
@@ -782,27 +1164,15 @@ index 0000000..72f5050
 +        limit: int = 10,
 +    ) -> SearchResults:
 +        """Search HVSC for composers and tracks matching the search query."""
-+        results = self.catalog.search(search_query)
-+        artists: list[Artist] = []
-+        tracks: list[Track] = []
-+
++        composers, tunes = self.catalog.search(search_query)
++        results = SearchResults()
 +        if MediaType.ARTIST in media_types:
-+            for composer in results["artists"][:limit]:
-+                artists.append(self._composer_to_artist(composer))
-+
++            results.artists = [self._composer_to_artist(c) for c in composers[:limit]]
 +        if MediaType.TRACK in media_types:
-+            for tune in results["tracks"][:limit]:
-+                # Add default subtune as track
-+                tracks.append(self._tune_to_track(tune, subtune=tune.default_subtune))
++            results.tracks = [self._tune_to_track(t, t.default_subtune) for t in tunes[:limit]]
++        return results
 +
-+        return SearchResults(
-+            artists=artists,
-+            tracks=tracks,
-+        )
-+
-+    async def browse(
-+        self, path: str
-+    ) -> Sequence[MediaItemType | ItemMapping | BrowseFolder]:
++    async def browse(self, path: str) -> Sequence[MediaItemType | ItemMapping | BrowseFolder]:
 +        """Browse HVSC directory structure."""
 +        # Music Assistant passes provider browse paths as instance_id://path.
 +        # Keep accepting plain paths too, which is useful for direct callers.
@@ -840,7 +1210,7 @@ index 0000000..72f5050
 +
 +        # Musicians A-Z root
 +        if clean_path == "musicians":
-+            letters = [chr(c) for c in range(ord("A"), ord("Z") + 1)]
++            letters = sorted({c.item_id[0].upper() for c in self.catalog.get_featured_composers()})
 +            return [
 +                BrowseFolder(
 +                    item_id=f"musicians/{letter}",
@@ -895,76 +1265,42 @@ index 0000000..72f5050
 +
 +    async def get_track(self, prov_track_id: str) -> Track:
 +        """Get track metadata from item ID."""
-+        # Item ID format: <hvsc_path>#<subtune>
-+        parts = prov_track_id.split("#")
-+        tune_id = parts[0]
-+        subtune = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
-+
++        tune_id, subtune = _split_track_id(prov_track_id)
 +        tune = self.catalog.get_tune(tune_id)
 +        if not tune:
 +            msg = f"Track {prov_track_id} not found"
 +            raise MediaNotFoundError(msg)
 +        return self._tune_to_track(tune, subtune=subtune)
 +
-+    async def get_stream_details(
-+        self, item_id: str, media_type: MediaType
-+    ) -> StreamDetails:
-+        """Resolve stream details for a SID track."""
-+        parts = item_id.split("#")
-+        tune_id = parts[0]
-+        subtune = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
-+
-+        tune = self.catalog.get_tune(tune_id)
-+        duration = self._default_track_duration()
-+        if tune and tune.durations and subtune <= len(tune.durations):
-+            duration = tune.durations[subtune - 1]
-+
-+        # Prefer a local HVSC copy when configured; otherwise render the mirrored SID.
-+        local_file = self.audio_engine.resolve_local_sid_path(tune_id)
-+        sid_path = (
-+            str(local_file) if local_file else self.audio_engine.build_sid_url(tune_id)
-+        )
++    async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
++        """Return the stream details of a tune."""
++        tune_id, subtune = _split_track_id(item_id)
++        if (tune := self.catalog.get_tune(tune_id)) is None:
++            raise MediaNotFoundError(f"Track {item_id} not found")
 +        return StreamDetails(
 +            provider=self.domain,
 +            item_id=item_id,
 +            audio_format=AudioFormat(
-+                content_type=ContentType.WAV,
-+                sample_rate=self.audio_engine.sample_rate,
++                content_type=ContentType.PCM_S16LE,
++                sample_rate=SAMPLE_RATE,
 +                bit_depth=16,
 +                channels=2,
 +            ),
 +            media_type=MediaType.TRACK,
 +            stream_type=StreamType.CUSTOM,
-+            duration=duration,
-+            path=sid_path,
++            duration=self._duration(tune, subtune),
++            allow_seek=True,
++            can_seek=True,
 +        )
 +
 +    async def get_audio_stream(
-+        self,
-+        streamdetails: StreamDetails,
-+        seek_position: int = 0,
++        self, streamdetails: StreamDetails, seek_position: int = 0
 +    ) -> AsyncGenerator[bytes]:
-+        """Stream audio bytes when stream_type is StreamType.CUSTOM."""
-+        # Local SID paths render directly; mirror URLs fetch the SID before rendering.
-+        if (
-+            streamdetails.path
-+            and streamdetails.audio_format.content_type == ContentType.WAV
-+        ):
-+            parts = streamdetails.item_id.split("#")
-+            subtune = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
-+            duration = streamdetails.duration or self._default_track_duration()
-+            if streamdetails.path.startswith(("http://", "https://")):
-+                async for chunk in self.audio_engine.stream_hvsc_audio(
-+                    streamdetails.item_id.split("#", 1)[0], subtune, duration
-+                ):
-+                    yield chunk
-+            else:
-+                async for chunk in self.audio_engine.stream_emulator_audio(
-+                    sid_file_path=streamdetails.path,
-+                    subtune=subtune,
-+                    duration_seconds=duration,
-+                ):
-+                    yield chunk
++        """Return the audio of a tune while it is being rendered."""
++        tune_id, subtune = _split_track_id(streamdetails.item_id)
++        duration = int(streamdetails.duration or self._default_track_duration())
++        async for chunk in self.audio_engine.stream(tune_id, subtune, duration, seek_position):
++            yield chunk
 +
 +    def _composer_to_artist(self, composer: Composer) -> Artist:
 +        """Convert Composer model to Music Assistant Artist."""
@@ -1001,10 +1337,6 @@ index 0000000..72f5050
 +        if tune.subtunes_count > 1:
 +            title = f"{tune.title} (Subtune {subtune})"
 +
-+        duration = self._default_track_duration()
-+        if tune.durations and subtune <= len(tune.durations):
-+            duration = tune.durations[subtune - 1]
-+
 +        artist = ItemMapping(
 +            item_id=tune.composer_id,
 +            provider=self.domain,
@@ -1017,13 +1349,13 @@ index 0000000..72f5050
 +        if len(year) >= 4 and year[:4].isdigit():
 +            parsed_year = int(year[:4])
 +            if 1000 <= parsed_year <= 9999:
-+                release_date = datetime(parsed_year, 1, 1)
++                release_date = datetime(parsed_year, 1, 1, tzinfo=UTC)
 +
 +        return Track(
 +            item_id=track_id,
 +            provider=self.domain,
 +            name=title,
-+            duration=duration,
++            duration=self._duration(tune, subtune),
 +            artists=UniqueList([artist]),
 +            metadata=MediaItemMetadata(
 +                label=tune.publisher or None,
@@ -1039,421 +1371,461 @@ index 0000000..72f5050
 +            },
 +        )
 +
++    def _duration(self, tune: Tune, subtune: int) -> int:
++        """Return how long a subtune plays."""
++        if 0 < subtune <= len(tune.durations):
++            return tune.durations[subtune - 1]
++        return self._default_track_duration()
++
 +    def _default_track_duration(self) -> int:
-+        """Return the configured fallback playback limit for untimed tunes."""
-+        value = self._get_config_value(
-+            CONF_DEFAULT_DURATION, DEFAULT_DURATION_SECONDS
-+        )
-+        try:
-+            return max(30, min(1800, int(value)))
-+        except (TypeError, ValueError):
-+            return DEFAULT_DURATION_SECONDS
-diff --git a/music_assistant/providers/hvsc/sid_parser.py b/music_assistant/providers/hvsc/sid_parser.py
-new file mode 100644
-index 0000000..ebe8438
---- /dev/null
-+++ b/music_assistant/providers/hvsc/sid_parser.py
-@@ -0,0 +1,156 @@
-+"""SID file binary header parser and HVSC Songlengths database parser."""
-+
-+from __future__ import annotations
-+
-+import struct
-+from dataclasses import dataclass
-+
-+from .constants import DEFAULT_DURATION_SECONDS
++        """Return how long a tune without a known length plays."""
++        return self.get_config_value(CONF_DEFAULT_DURATION, return_type=int)
 +
 +
-+@dataclass
-+class SidHeader:
-+    """Parsed Commodore 64 SID file header information."""
-+
-+    magic: str
-+    version: int
-+    data_offset: int
-+    load_address: int
-+    init_address: int
-+    play_address: int
-+    songs: int
-+    start_song: int
-+    speed: int
-+    title: str
-+    author: str
-+    released: str
-+    flags: int = 0
-+    sid_model: str = "MOS6581"
-+    clock: str = "PAL"
-+
-+
-+def _clean_str(raw: bytes) -> str:
-+    """Decode raw bytes using ISO-8859-1 and strip null terminators / whitespace."""
-+    null_idx = raw.find(b"\x00")
-+    if null_idx != -1:
-+        raw = raw[:null_idx]
-+    return raw.decode("iso-8859-1", errors="replace").strip()
-+
-+
-+def parse_sid_header(data: bytes) -> SidHeader:
-+    """Parse PSID or RSID binary header from raw file bytes.
-+
-+    Specification:
-+    Bytes 0-3: Magic ID ('PSID' or 'RSID')
-+    Bytes 4-5: Version (0x0001 - 0x0004)
-+    Bytes 6-7: Data offset (0x0076 for v1, 0x007C for v2+)
-+    Bytes 8-9: Load address
-+    Bytes 10-11: Init address
-+    Bytes 12-13: Play address
-+    Bytes 14-15: Songs count (subtunes)
-+    Bytes 16-17: Start song (1-indexed default subtune)
-+    Bytes 18-21: Speed flags (32-bit big endian)
-+    Bytes 22-53: Name / Title (32 bytes)
-+    Bytes 54-85: Author / Composer (32 bytes)
-+    Bytes 86-117: Released / Copyright (32 bytes)
-+    Bytes 118-119: Flags (v2+)
-+    """
-+    if len(data) < 0x0076:
-+        msg = f"Data too short for SID header ({len(data)} bytes, minimum 118 bytes)"
-+        raise ValueError(msg)
-+
-+    magic = data[0:4]
-+    if magic not in (b"PSID", b"RSID"):
-+        msg = f"Invalid SID magic identifier: {magic!r}, expected PSID or RSID"
-+        raise ValueError(msg)
-+
-+    version, data_offset, load_addr, init_addr, play_addr, songs, start_song, speed = (
-+        struct.unpack_from(">HHHHHHHI", data, 4)
-+    )
-+
-+    title = _clean_str(data[22:54])
-+    author = _clean_str(data[54:86])
-+    released = _clean_str(data[86:118])
-+
-+    flags = 0
-+    sid_model = "MOS6581"
-+    clock = "PAL"
-+
-+    if version >= 2 and len(data) >= 0x0078:
-+        (flags,) = struct.unpack_from(">H", data, 118)
-+
-+        # Clock bits 6-7: 01=PAL, 10=NTSC, 11=both
-+        clock_bits = (flags >> 2) & 0x03
-+        if clock_bits == 2:
-+            clock = "NTSC"
-+        elif clock_bits == 3:
-+            clock = "PAL/NTSC"
-+
-+        # SID model bits 8-11: 01=MOS6581, 10=CSG8580, 11=both
-+        sid_bits = (flags >> 4) & 0x03
-+        if sid_bits == 2:
-+            sid_model = "CSG8580"
-+        elif sid_bits == 3:
-+            sid_model = "MOS6581 / CSG8580"
-+
-+    return SidHeader(
-+        magic=magic.decode("ascii"),
-+        version=version,
-+        data_offset=data_offset,
-+        load_address=load_addr,
-+        init_address=init_addr,
-+        play_address=play_addr,
-+        songs=max(1, songs),
-+        start_song=max(1, start_song),
-+        speed=speed,
-+        title=title or "Unknown Title",
-+        author=author or "Unknown Composer",
-+        released=released or "Unknown",
-+        flags=flags,
-+        sid_model=sid_model,
-+        clock=clock,
-+    )
-+
-+
-+def parse_duration_seconds(duration_str: str) -> int:
-+    """Parse MM:SS or MM:SS.xxx into integer seconds."""
-+    clean = duration_str.strip().split(".")[0]
-+    parts = clean.split(":")
-+    if len(parts) == 2:
-+        try:
-+            minutes = int(parts[0])
-+            seconds = int(parts[1])
-+            return minutes * 60 + seconds
-+        except ValueError:
-+            return DEFAULT_DURATION_SECONDS
-+    elif len(parts) == 3:
-+        try:
-+            hours = int(parts[0])
-+            minutes = int(parts[1])
-+            seconds = int(parts[2])
-+            return hours * 3600 + minutes * 60 + seconds
-+        except ValueError:
-+            return DEFAULT_DURATION_SECONDS
-+    return DEFAULT_DURATION_SECONDS
-+
-+
-+def parse_songlengths(content: str) -> dict[str, list[int]]:
-+    """Parse HVSC Songlengths.txt / Songlengths.md5 database.
-+
-+    Lines format:
-+    /MUSICIANS/H/Hubbard_Rob/Commando.sid=3:25 1:12 0:45
-+    or MD5 hash format:
-+    a1b2c3d4e5f6...=1:35 2:40 0:45
-+    """
-+    lengths_db: dict[str, list[int]] = {}
-+    for line in content.splitlines():
-+        line = line.strip()
-+        if not line or line.startswith((";", "[")):
-+            continue
-+        if "=" in line:
-+            key, times_str = line.split("=", 1)
-+            key = key.strip()
-+            times = [parse_duration_seconds(t) for t in times_str.strip().split() if t]
-+            if times:
-+                lengths_db[key] = times
-+    return lengths_db
++def _split_track_id(track_id: str) -> tuple[str, int]:
++    """Split the id of a track, <hvsc path>#<subtune>, into its parts."""
++    tune_id, _, subtune = track_id.partition("#")
++    return tune_id, int(subtune) if subtune.isdigit() else 1
 diff --git a/music_assistant/providers/hvsc/stereo.py b/music_assistant/providers/hvsc/stereo.py
 new file mode 100644
-index 0000000..b8f5ead
+index 0000000..a95fa61
 --- /dev/null
 +++ b/music_assistant/providers/hvsc/stereo.py
-@@ -0,0 +1,241 @@
-+"""Streaming stereo widening for PCM WAV emulator output."""
+@@ -0,0 +1,84 @@
++"""Stereo widening and fade-out of 16-bit stereo PCM."""
 +
 +from __future__ import annotations
 +
 +import math
-+import struct
-+from collections.abc import AsyncGenerator, AsyncIterable
++from array import array
 +
-+_FRAME_BYTES = 4  # 16-bit little-endian stereo PCM
++FRAME_BYTES = 4  # 16-bit stereo
 +_WIDENING_HEADROOM = 0.66
 +_MAX_SIDE_GAIN = 0.5
 +_SIDE_DELAY_SECONDS = 0.008
 +_HIGH_PASS_HZ = 150.0
 +
 +
-+class _StereoWidener:
-+    """Create a filtered, delayed side signal while preserving the dry center."""
++class StereoWidener:
++    """Add a filtered, delayed side signal while preserving the dry center."""
 +
 +    def __init__(self, sample_rate: int, intensity: int) -> None:
-+        amount = max(0, min(100, intensity)) / 100
-+        self.side_gain = amount * _MAX_SIDE_GAIN
-+        self.delay = [0.0] * max(1, round(sample_rate * _SIDE_DELAY_SECONDS))
-+        self.delay_position = 0
-+        self.dry_gain = _WIDENING_HEADROOM
++        """
++        Initialize the widener.
 +
++        :param sample_rate: Sample rate of the audio.
++        :param intensity: Strength of the effect, 1 to 100.
++        """
++        self._side_gain = max(0, min(100, intensity)) / 100 * _MAX_SIDE_GAIN
++        self._delay = [0.0] * max(1, round(sample_rate * _SIDE_DELAY_SECONDS))
++        self._delay_position = 0
++        # a second-order high-pass, so the bass stays in the center
 +        omega = 2 * math.pi * min(_HIGH_PASS_HZ, sample_rate * 0.45) / sample_rate
 +        cosine = math.cos(omega)
 +        alpha = math.sin(omega) / math.sqrt(2)
 +        a0 = 1 + alpha
-+        self.b0 = (1 + cosine) / (2 * a0)
-+        self.b1 = -(1 + cosine) / a0
-+        self.b2 = self.b0
-+        self.a1 = -2 * cosine / a0
-+        self.a2 = (1 - alpha) / a0
-+        self.x1 = self.x2 = self.y1 = self.y2 = 0.0
++        self._b0 = (1 + cosine) / (2 * a0)
++        self._b1 = -(1 + cosine) / a0
++        self._a1 = -2 * cosine / a0
++        self._a2 = (1 - alpha) / a0
++        self._history = (0.0, 0.0, 0.0, 0.0)
 +
 +    def process(self, pcm: bytes) -> bytes:
-+        """Process complete stereo PCM frames."""
-+        output = bytearray(len(pcm))
-+        for offset in range(0, len(pcm), _FRAME_BYTES):
-+            left, right = struct.unpack_from("<hh", pcm, offset)
++        """Widen whole stereo frames; the filter carries over between calls."""
++        samples = array("h", pcm)
++        # locals, as this runs for every sample
++        b0, b1, a1, a2 = self._b0, self._b1, self._a1, self._a2
++        x1, x2, y1, y2 = self._history
++        delay, position, length = self._delay, self._delay_position, len(self._delay)
++        side_gain = self._side_gain * 32768
++        for index in range(0, len(samples), 2):
++            left, right = samples[index], samples[index + 1]
 +            mid = (left + right) * 0.5 / 32768
-+            filtered = (
-+                self.b0 * mid
-+                + self.b1 * self.x1
-+                + self.b2 * self.x2
-+                - self.a1 * self.y1
-+                - self.a2 * self.y2
-+            )
-+            self.x2, self.x1 = self.x1, mid
-+            self.y2, self.y1 = self.y1, filtered
-+
-+            delayed = self.delay[self.delay_position]
-+            self.delay[self.delay_position] = filtered
-+            self.delay_position = (self.delay_position + 1) % len(self.delay)
-+            side = delayed * self.side_gain * 32768
-+
-+            out_left = left * self.dry_gain + side
-+            out_right = right * self.dry_gain - side
++            filtered = b0 * mid + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2
++            x2, x1, y2, y1 = x1, mid, y1, filtered
++            side = delay[position] * side_gain
++            delay[position] = filtered
++            position = position + 1 if position + 1 < length else 0
++            out_left = left * _WIDENING_HEADROOM + side
++            out_right = right * _WIDENING_HEADROOM - side
 +            peak = max(abs(out_left), abs(out_right))
 +            if peak > 32767:
-+                # Scale both channels together so clipping cannot break the mono sum.
-+                scale = 32767 / peak
-+                out_left *= scale
-+                out_right *= scale
-+            struct.pack_into(
-+                "<hh",
-+                output,
-+                offset,
-+                max(-32768, min(32767, round(out_left))),
-+                max(-32768, min(32767, round(out_right))),
-+            )
-+        return bytes(output)
++                # both channels together, so clipping cannot break the mono sum
++                out_left *= 32767 / peak
++                out_right *= 32767 / peak
++            samples[index], samples[index + 1] = round(out_left), round(out_right)
++        self._history = (x1, x2, y1, y2)
++        self._delay_position = position
++        return samples.tobytes()
 +
 +
-+def _wav_data_header(data: bytes) -> tuple[int, int, bool] | None:
-+    """Return the PCM data offset, sample rate and support flag when available."""
-+    if len(data) < 12:
-+        return None
-+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
-+        return 0, 0, False
-+
-+    position = 12
-+    audio_format = channels = bits_per_sample = sample_rate = None
-+    while len(data) >= position + 8:
-+        chunk_id, chunk_size = struct.unpack_from("<4sI", data, position)
-+        content_offset = position + 8
-+        if chunk_id == b"fmt ":
-+            if chunk_size < 16:
-+                return 0, 0, False
-+            if len(data) < content_offset + 16:
-+                return None
-+            audio_format, channels, sample_rate = struct.unpack_from("<HHI", data, content_offset)
-+            bits_per_sample = struct.unpack_from("<H", data, content_offset + 14)[0]
-+        elif chunk_id == b"data":
-+            supported = (
-+                audio_format == 1
-+                and channels == 2
-+                and bits_per_sample == 16
-+                and sample_rate is not None
-+                and sample_rate > 0
-+            )
-+            return content_offset, sample_rate or 0, supported
-+
-+        next_position = content_offset + chunk_size + (chunk_size & 1)
-+        if len(data) < next_position:
-+            return None
-+        position = next_position
-+    return None
-+
-+
-+async def widen_wav_stream(
-+    chunks: AsyncIterable[bytes], intensity: int
-+) -> AsyncGenerator[bytes]:
-+    """Widen a streamed 16-bit stereo PCM WAV without buffering the whole track.
-+
-+    WAV headers and unsupported audio formats pass through unchanged. An intensity
-+    of zero is a bit-perfect pass-through.
++def fade_out(pcm: bytes, first_frame: int, total_frames: int, fade_frames: int) -> bytes:
 +    """
-+    amount = max(0, min(100, int(intensity)))
-+    if amount == 0:
-+        async for chunk in chunks:
-+            yield chunk
-+        return
++    Fade the last frames of a tune linearly to silence.
 +
-+    pending = bytearray()
-+    widener: _StereoWidener | None = None
-+    passthrough = False
-+    async for chunk in chunks:
-+        if passthrough:
-+            yield chunk
-+            continue
++    :param pcm: Whole frames of the tune.
++    :param first_frame: Position of the first of them in the tune.
++    :param total_frames: Length of the tune.
++    :param fade_frames: Length of the fade at its end.
++    """
++    samples = array("h", pcm)
++    last_step = max(1, fade_frames - 1)
++    first_faded = max(0, total_frames - fade_frames - first_frame)
++    for frame in range(first_faded, len(samples) // 2):
++        gain = max(0, total_frames - 1 - first_frame - frame) / last_step
++        samples[2 * frame] = round(samples[2 * frame] * gain)
++        samples[2 * frame + 1] = round(samples[2 * frame + 1] * gain)
++    return samples.tobytes()
+diff --git a/tests/providers/hvsc/__init__.py b/tests/providers/hvsc/__init__.py
+new file mode 100644
+index 0000000..d6ddf08
+--- /dev/null
++++ b/tests/providers/hvsc/__init__.py
+@@ -0,0 +1 @@
++"""Tests for the HVSC provider."""
+diff --git a/tests/providers/hvsc/test_audio_engine.py b/tests/providers/hvsc/test_audio_engine.py
+new file mode 100644
+index 0000000..c1b7e09
+--- /dev/null
++++ b/tests/providers/hvsc/test_audio_engine.py
+@@ -0,0 +1,237 @@
++"""Tests for rendering SID files, with a stand-in for the sidplayfp emulator."""
 +
-+        if widener is None:
-+            pending.extend(chunk)
-+            header = _wav_data_header(pending)
-+            if header is None:
-+                continue
-+            data_offset, sample_rate, supported = header
-+            if data_offset == 0 or not supported:
-+                yield bytes(pending)
-+                pending.clear()
-+                passthrough = True
-+                continue
++from __future__ import annotations
 +
-+            yield bytes(pending[:data_offset])
-+            audio = bytes(pending[data_offset:])
-+            pending.clear()
-+            widener = _StereoWidener(sample_rate, amount)
-+        else:
-+            audio = bytes(pending) + chunk
-+            pending.clear()
++import asyncio
++import shutil
++import sys
++import tempfile
++import time
++from array import array
++from collections.abc import AsyncGenerator
++from pathlib import Path
 +
-+        complete_length = len(audio) - (len(audio) % _FRAME_BYTES)
-+        if complete_length:
-+            yield widener.process(audio[:complete_length])
-+        if complete_length < len(audio):
-+            pending.extend(audio[complete_length:])
++import pytest
++from aiohttp import ClientSession, web
++from aiohttp.test_utils import TestServer
++from music_assistant_models.errors import AudioError, MediaNotFoundError
 +
-+    if pending:
-+        # A conforming stereo PCM stream ends on a frame boundary. Preserve any
-+        # truncated trailing bytes rather than dropping or inventing audio data.
-+        yield bytes(pending)
++from music_assistant.providers.hvsc import audio_engine
++from music_assistant.providers.hvsc.audio_engine import AudioEngine
++from music_assistant.providers.hvsc.constants import SAMPLE_RATE, SidChipModel
++from music_assistant.providers.hvsc.stereo import FRAME_BYTES
++
++TUNE = "MUSICIANS/H/Hubbard_Rob/Commando.sid"
++SID = b"PSID" + bytes(200)
++
++# behaves as sidplayfp does: status on stdout, sizes of zero in the header it writes first,
++# a little more audio than asked for, and the sizes filled in at the end if it can
++EMULATOR = """#!{python}
++import struct, sys, time
++args = dict((arg[:2], arg[2:]) for arg in sys.argv[1:-1])
++if not open(sys.argv[-1], "rb").read().startswith(b"PSID"):
++    sys.exit("SIDTUNE ERROR: Could not determine file format")
++print("status", args, flush=True)
++seconds, rate = int(args["-t"]), int(args["-f"])
++with open(args["-w"], "wb", buffering=0) as out:
++    out.write(struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36, b"WAVE", b"fmt ", 16, 1, 2,
++                          rate, rate * 4, 4, 16, b"data", 0))
++    for second in range(seconds):
++        {each_second}
++        out.write(struct.pack("<hh", 1000 + second, -1000 - second) * rate)
++    out.write(struct.pack("<hh", 7, 7) * 500)
++"""
 +
 +
-+async def fade_wav_stream(
-+    chunks: AsyncIterable[bytes], total_frames: int, fade_seconds: float
-+) -> AsyncGenerator[bytes]:
-+    """Linearly fade a streamed 16-bit stereo PCM WAV to silence at its end."""
-+    try:
-+        fade_seconds = max(0.0, float(fade_seconds))
-+    except (TypeError, ValueError):
-+        fade_seconds = 0
-+    if fade_seconds == 0 or total_frames <= 0:
-+        async for chunk in chunks:
-+            yield chunk
-+        return
++def _emulator(path: Path, each_second: str = "pass") -> str:
++    """Write a stand-in emulator, return its path."""
++    binary = path / "sidplayfp"
++    binary.write_text(EMULATOR.format(python=sys.executable, each_second=each_second))
++    binary.chmod(0o755)
++    return str(binary)
 +
-+    pending = bytearray()
-+    passthrough = False
-+    sample_rate = 0
-+    fade_frames = 0
-+    fade_start = 0
-+    frame_index = 0
 +
-+    def fade_pcm(pcm: bytes, first_frame: int) -> bytes:
-+        output = bytearray(pcm)
-+        for offset in range(0, len(pcm), _FRAME_BYTES):
-+            fade_position = first_frame + offset // _FRAME_BYTES - fade_start
-+            gain = max(
-+                0.0,
-+                (fade_frames - 1 - fade_position) / max(1, fade_frames - 1),
-+            )
-+            left, right = struct.unpack_from("<hh", pcm, offset)
-+            struct.pack_into(
-+                "<hh", output, offset, round(left * gain), round(right * gain)
-+            )
-+        return bytes(output)
++@pytest.fixture
++async def session() -> AsyncGenerator[ClientSession]:
++    """Yield a client session."""
++    async with ClientSession() as client:
++        yield client
 +
-+    async for chunk in chunks:
-+        if passthrough:
-+            yield chunk
-+            continue
-+        if not sample_rate:
-+            pending.extend(chunk)
-+            header = _wav_data_header(pending)
-+            if header is None:
-+                continue
-+            data_offset, sample_rate, supported = header
-+            if data_offset == 0 or not supported:
-+                yield bytes(pending)
-+                pending.clear()
-+                passthrough = True
-+                continue
-+            fade_frames = min(total_frames, round(sample_rate * fade_seconds))
-+            fade_start = total_frames - fade_frames
-+            yield bytes(pending[:data_offset])
-+            audio = bytes(pending[data_offset:])
-+            pending.clear()
-+        else:
-+            audio = bytes(pending) + chunk
-+            pending.clear()
 +
-+        complete_length = len(audio) - (len(audio) % _FRAME_BYTES)
-+        complete_frames = complete_length // _FRAME_BYTES
-+        before_fade_frames = max(0, min(complete_frames, fade_start - frame_index))
-+        before_fade_length = before_fade_frames * _FRAME_BYTES
-+        if before_fade_length:
-+            yield audio[:before_fade_length]
-+        fade_length = complete_length - before_fade_length
-+        if fade_length:
-+            yield fade_pcm(
-+                audio[before_fade_length:complete_length],
-+                frame_index + before_fade_frames,
-+            )
-+        frame_index += complete_frames
-+        if complete_length < len(audio):
-+            pending.extend(audio[complete_length:])
++@pytest.fixture
++def hvsc(tmp_path: Path) -> Path:
++    """Return a local HVSC copy with one tune."""
++    root = tmp_path / "C64Music"
++    (root / TUNE).parent.mkdir(parents=True)
++    (root / TUNE).write_bytes(SID)
++    return root
 +
-+    if pending:
-+        yield bytes(pending)
++
++def _engine(
++    session: ClientSession, binary: str, hvsc: Path | None = None, **options: int | str
++) -> AudioEngine:
++    """Return an engine that plays from the given local copy."""
++    return AudioEngine(
++        session,
++        base_url=str(options.pop("base_url", "http://hvsc.invalid")),
++        chip_model=SidChipModel.MOS6581R3,
++        emulator_binary=binary,
++        local_hvsc_path=str(hvsc) if hvsc else None,
++        stereo_width=int(options.get("stereo_width", 0)),
++        fade_out_seconds=int(options.get("fade_out_seconds", 0)),
++    )
++
++
++async def _render(engine: AudioEngine, seconds: int, seek: int = 0) -> array[int]:
++    """Return the samples of a whole tune."""
++    samples = array("h")
++    async for chunk in engine.stream(TUNE, 1, seconds, seek):
++        samples.frombytes(chunk)
++    return samples
++
++
++async def test_plays_exactly_the_asked_length(
++    session: ClientSession, tmp_path: Path, hvsc: Path
++) -> None:
++    """The audio comes through untouched, without what the emulator renders extra."""
++    samples = await _render(_engine(session, _emulator(tmp_path), hvsc), 3)
++    assert len(samples) == 3 * SAMPLE_RATE * 2
++    assert samples[:2].tolist() == [1000, -1000]
++    assert samples[-2:].tolist() == [1002, -1002]
++
++
++async def test_starts_before_the_render_is_done(
++    session: ClientSession, tmp_path: Path, hvsc: Path
++) -> None:
++    """The first audio does not wait for the rest of the tune."""
++    engine = _engine(session, _emulator(tmp_path, "time.sleep(0.3)"), hvsc)
++    started = time.monotonic()
++    stream = engine.stream(TUNE, 1, 30)
++    assert await anext(stream)
++    assert time.monotonic() - started < 3  # the whole render takes nine seconds
++    await stream.aclose()
++
++
++async def test_stopping_ends_the_emulator(
++    session: ClientSession, tmp_path: Path, hvsc: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """A listener who stops early leaves no emulator or files behind."""
++    processes: list[asyncio.subprocess.Process] = []
++    start = asyncio.create_subprocess_exec
++
++    async def _start(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
++        processes.append(await start(*args, **kwargs))  # type: ignore[arg-type]
++        return processes[-1]
++
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", _start)
++    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
++    engine = _engine(session, _emulator(tmp_path, "time.sleep(0.05)"), hvsc)
++    stream = engine.stream(TUNE, 1, 600)
++    await anext(stream)
++    await stream.aclose()
++    assert processes[0].returncode is not None
++    assert not list(tmp_path.glob("hvsc-*"))
++
++
++async def test_seek_starts_at_the_asked_second(
++    session: ClientSession, tmp_path: Path, hvsc: Path
++) -> None:
++    """A seek plays the rest of the tune and no more."""
++    samples = await _render(_engine(session, _emulator(tmp_path), hvsc), 5, seek=3)
++    assert len(samples) == 2 * SAMPLE_RATE * 2
++    assert samples[0] == 1003
++
++
++@pytest.mark.parametrize("seek", [0, 2])
++async def test_fades_out_at_the_end(
++    session: ClientSession, tmp_path: Path, hvsc: Path, seek: int
++) -> None:
++    """The fade ends in silence at the end of the tune, also after a seek."""
++    engine = _engine(session, _emulator(tmp_path), hvsc, fade_out_seconds=2)
++    samples = await _render(engine, 4, seek)
++    left = samples[-2 * SAMPLE_RATE * 2 :: 2]
++    assert left[0] == 1002
++    assert left[SAMPLE_RATE] == pytest.approx(1003 / 2, abs=1)
++    assert left[-1] == 0
++
++
++async def test_widening_keeps_the_mono_sum(
++    session: ClientSession, tmp_path: Path, hvsc: Path
++) -> None:
++    """Widening leaves what a mono speaker plays as it was."""
++    engine = _engine(session, _emulator(tmp_path), hvsc, stereo_width=100)
++    samples = await _render(engine, 2)
++    assert len(samples) == 2 * SAMPLE_RATE * 2
++    assert all(abs(samples[i] + samples[i + 1]) <= 1 for i in range(0, len(samples), 2))
++
++
++async def test_a_failing_emulator_is_an_error(
++    session: ClientSession, tmp_path: Path, hvsc: Path
++) -> None:
++    """The emulator's own message reaches the log."""
++    (hvsc / TUNE).write_bytes(b"not a tune")
++    with pytest.raises(AudioError, match="Could not determine file format"):
++        await _render(_engine(session, _emulator(tmp_path), hvsc), 3)
++    (hvsc / TUNE).write_bytes(SID)
++    flood = _emulator(tmp_path, 'out.write(b"x" * 1000000)')
++    Path(flood).write_text(Path(flood).read_text().replace('b"RIFF"', 'b"FORM"'))
++    with pytest.raises(AudioError, match="16-bit WAV"):
++        await _render(_engine(session, flood, hvsc), 3)
++    with pytest.raises(AudioError, match="Could not start"):
++        await _render(_engine(session, str(tmp_path / "missing"), hvsc), 3)
++
++
++async def test_fetches_from_the_mirror(session: ClientSession, tmp_path: Path) -> None:
++    """Without a local copy the mirror's file is rendered, and only if it is a SID."""
++    answers = {
++        "/ok/" + TUNE: web.Response(body=SID),
++        "/page/" + TUNE: web.Response(body=b"<html>" + bytes(200)),
++        "/huge/" + TUNE: web.Response(body=b"PSID" + bytes(audio_engine.MAX_SID_BYTES)),
++    }
++
++    async def _answer(request: web.Request) -> web.Response:
++        return answers.get(request.path) or web.Response(status=404)
++
++    app = web.Application()
++    app.router.add_get("/{path:.*}", _answer)
++    async with TestServer(app) as server:
++
++        def _mirror(name: str) -> AudioEngine:
++            return _engine(session, _emulator(tmp_path), base_url=str(server.make_url(f"/{name}/")))
++
++        assert len(await _render(_mirror("ok"), 1)) == SAMPLE_RATE * 2
++        with pytest.raises(AudioError, match="no SID file"):
++            await _render(_mirror("page"), 1)
++        with pytest.raises(AudioError, match="too much data"):
++            await _render(_mirror("huge"), 1)
++        with pytest.raises(MediaNotFoundError):
++            await _render(_mirror("none"), 1)
++
++
++async def test_paths_stay_inside_the_collection(
++    session: ClientSession, tmp_path: Path, hvsc: Path
++) -> None:
++    """Neither a path nor a link leads out of the local copy or the mirror's directory."""
++    (tmp_path / "secret.sid").write_bytes(SID)
++    (hvsc / "link.sid").symlink_to(tmp_path / "secret.sid")
++    engine = _engine(session, "sidplayfp", hvsc)
++    assert engine.resolve_local_sid_path(TUNE) == (hvsc / TUNE).resolve()
++    assert engine.resolve_local_sid_path("../secret.sid") is None
++    assert engine.resolve_local_sid_path("link.sid") is None
++    with pytest.raises(MediaNotFoundError):
++        engine.build_sid_url("../../admin.sid")
++
++
++@pytest.mark.skipif(shutil.which("sidplayfp") is None, reason="needs sidplayfp")
++async def test_real_emulator(session: ClientSession, tmp_path: Path) -> None:
++    """The real emulator renders through the pipe."""
++    # PSID v2, one song; init and play are a plain RTS
++    header = b"PSID" + bytes.fromhex("0002 007c 1000 1000 1000 0001 0001 00000000")
++    tune = tmp_path / "MUSICIANS" / "test.sid"
++    tune.parent.mkdir()
++    tune.write_bytes(header.ljust(0x7C, b"\0") + b"\x60" * 16)
++    engine = _engine(session, "sidplayfp", tmp_path)
++    size = 0
++    async for chunk in engine.stream("MUSICIANS/test.sid", 1, 5):
++        size += len(chunk)
++    assert size == 5 * SAMPLE_RATE * FRAME_BYTES
+diff --git a/tests/providers/hvsc/test_provider.py b/tests/providers/hvsc/test_provider.py
+new file mode 100644
+index 0000000..113d98d
+--- /dev/null
++++ b/tests/providers/hvsc/test_provider.py
+@@ -0,0 +1,97 @@
++"""Tests for the HVSC provider's catalog and stream details."""
++
++from __future__ import annotations
++
++from typing import Any, cast
++from unittest.mock import MagicMock
++
++import pytest
++from music_assistant_models.config_entries import ProviderConfig
++from music_assistant_models.enums import ContentType, MediaType, StreamType
++from music_assistant_models.errors import MediaNotFoundError
++from music_assistant_models.media_items import BrowseFolder, Track
++
++from music_assistant.providers.hvsc.constants import (
++    CONF_DEFAULT_DURATION,
++    CONF_HVSC_URL,
++    CONF_STEREO_WIDTH,
++    DEFAULT_HVSC_BASE_URL,
++)
++from music_assistant.providers.hvsc.provider import SUPPORTED_FEATURES, HvscProvider
++
++COMMANDO = "MUSICIANS/H/Hubbard_Rob/Commando.sid"
++
++
++async def _provider(**values: Any) -> HvscProvider:
++    """Return a loaded provider with the given options."""
++    mass = MagicMock()
++    mass.config.get_raw_provider_config_value.side_effect = lambda _, key: values.get(key)
++    manifest = MagicMock(domain="hvsc")
++    raw = {"type": "music", "domain": "hvsc", "instance_id": "hvsc--1", "values": {}}
++    provider = HvscProvider(mass, manifest, cast("ProviderConfig", ProviderConfig.parse([], raw)))
++    entries = await provider.get_config_entries()
++    provider.config = cast("ProviderConfig", ProviderConfig.parse(entries, raw))
++    await provider.handle_async_init()
++    return provider
++
++
++async def test_browse_leads_to_playable_tracks() -> None:
++    """Every folder opens, and every track in them can be looked up and played."""
++    provider = await _provider()
++    folders = ["hvsc--1://"]
++    tracks: dict[str, Track] = {}
++    while folders:
++        items = await provider.browse(folders.pop())
++        assert items
++        for item in items:
++            if isinstance(item, BrowseFolder):
++                folders.append(item.path)
++            else:
++                assert isinstance(item, Track)
++                tracks[item.item_id] = item
++    assert len(tracks) > 100
++    for item_id, track in tracks.items():
++        assert (await provider.get_track(item_id)).name == track.name
++        details = await provider.get_stream_details(item_id, MediaType.TRACK)
++        assert details.duration == track.duration
++
++
++async def test_search() -> None:
++    """A search finds composers and tunes, and keeps to the limit and the asked types."""
++    provider = await _provider()
++    found = await provider.search("hubbard", [MediaType.ARTIST, MediaType.TRACK], 3)
++    assert [artist.name for artist in found.artists] == ["Rob Hubbard"]
++    assert len(found.tracks) == 3
++    assert not (await provider.search("hubbard", [MediaType.ARTIST])).tracks
++
++
++async def test_stream_details() -> None:
++    """A tune is raw PCM of a known length that can be seeked."""
++    provider = await _provider()
++    details = await provider.get_stream_details(f"{COMMANDO}#2", MediaType.TRACK)
++    assert details.stream_type == StreamType.CUSTOM
++    assert details.audio_format.content_type == ContentType.PCM_S16LE
++    assert details.duration == 15
++    assert details.allow_seek
++    assert details.can_seek
++    with pytest.raises(MediaNotFoundError):
++        await provider.get_stream_details("MUSICIANS/none.sid#1", MediaType.TRACK)
++
++
++async def test_options() -> None:
++    """Stored options reach the renderer, and an emptied field means its default."""
++    provider = await _provider(
++        **{CONF_STEREO_WIDTH: 40, CONF_HVSC_URL: "", CONF_DEFAULT_DURATION: 60}
++    )
++    assert provider.audio_engine.stereo_width == 40
++    assert provider.audio_engine.base_url == DEFAULT_HVSC_BASE_URL
++    # a subtune HVSC gives no length for
++    details = await provider.get_stream_details(f"{COMMANDO}#9", MediaType.TRACK)
++    assert details.duration == 60
++
++
++async def test_only_promises_what_it_can_do() -> None:
++    """Every declared feature has an implementation."""
++    provider = await _provider()
++    assert {feature.value for feature in SUPPORTED_FEATURES} == {"browse", "search"}
++    assert provider.supported_features == SUPPORTED_FEATURES

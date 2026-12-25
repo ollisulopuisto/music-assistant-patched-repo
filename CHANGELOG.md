@@ -8,6 +8,12 @@ which the build writes.
 
 ## [Unreleased]
 
+- HVSC tunes start playing while they are being rendered (server 0130). The whole tune used to be rendered into a temporary file first, and in the add-on that file lives in memory: a 3-minute tune took over 3 s and 32 MB, a 10-minute one 10 s and 106 MB, on a machine faster than most Home Assistant hosts. The first audio of a 3-minute tune now comes after 0.1 s, nothing is written, and stopping ends the emulator at once. Measured with the real sidplayfp through FFmpeg; not tried on a device.
+  - Seeking works. The emulator has to play up to the asked point first, at about 50 times playback speed here.
+  - A download from the HVSC mirror is capped at 1 MB, times out after 30 s and must be a SID file. An emulator that fails now reports its own message.
+  - Removed: the unused SID header and song length parsers, the promise of similar tracks (never implemented, so asking for them raised an error), five composers and 16 letters that opened as empty folders.
+  - The provider has its first tests, 16 of them, and the publish build runs them.
+
 - Upstream 2.11.2 (frontend 2.17.405.post2): frontend `0002-show-notes.patch` re-based, two hunks had moved context; no behaviour change. All other server and frontend patches apply as they were. The pull request check now tests against 2.11.2 as well; it still used 2.11.1, so it passed while the publish build failed.
 
 - Paging a long podcast no longer rebuilds all its episodes for every page (server 0128, on top of 0127). Measured over 20 pages: 1000 episodes 0.99 s to 0.17 s, 3000 episodes 3.15 s to 0.53 s; no real difference for short podcasts, and the memory peak drops only a little. Listening progress is filled in on copies, so it never sticks to the shared list. Not tried on a device.

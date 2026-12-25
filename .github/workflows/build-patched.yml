@@ -278,14 +278,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
 
-      - name: Run the provider's tests
+      - name: Run the patched providers' tests
         working-directory: source
         run: |
           set -euo pipefail
           # a patch can apply cleanly to a refactored provider and still be wrong for it;
           # publishing an image whose provider is quietly broken is worse than publishing
           # nothing. Architecture-independent, so this runs once rather than per-arch.
-          python -m pytest tests/providers/pocketcasts -q
+          python -m pytest tests/providers/pocketcasts tests/providers/hvsc -q
 
       - name: Run the first-letter jump tests
         working-directory: source
