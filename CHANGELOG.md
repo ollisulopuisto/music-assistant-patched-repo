@@ -19,7 +19,7 @@ which the build writes.
   - Show notes (frontend 0001 and 0002): `class` and `style` in a feed's HTML are removed, so an episode cannot lay itself over the app. Numbered episodes show their notes too, and the fullscreen notes start from the top for each episode.
   - The settings texts of server 0013 and 0120 are where upstream's checks and translations expect them.
 - The sidplayfp build checks the two emulator sources against the commits they were pinned at (server 0131).
-- Publish build: only the jobs that publish can write to the repository, the packages or the issues; the tests and builds run with a read-only token. Third-party actions are pinned to a commit.
+- Publish build: only the jobs that publish can write to the repository, the packages or the issues; the tests and the frontend build run with a read-only token. Third-party actions are pinned to a commit. The build cache is gone: the tests run third-party packages that could have written to it, and storing it took 2.5 to 8 minutes to save about 2.
   - The pull request check and the publish build find the upstream version with the same script and run the same tests (`scripts/upstream.py`, `test-patches.yml`), so a new upstream release cannot pass in one and fail in the other. The tests cover every test file the patches touch, not a list kept by hand.
   - Building an older or a beta release by hand continues that release's own numbering instead of reusing a published version, and a branch name is refused.
   - A successful build closes only its own failure issue. The add-on's changelog shows wrapped patch titles whole.

@@ -160,8 +160,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: Build the bundle
         working-directory: frontend
@@ -297,6 +295,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
 
       - name: Build and push the per-architecture image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -312,8 +312,9 @@ jobs:
           # Use the upstream Dockerfile's base-image pin for the checked-out release.
           build-args: |
             MASS_VERSION=${{ needs.resolve.outputs.wheel_version }}
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          # No build cache, here or in the frontend job. The tests run third-party packages
+          # that could write to it, and what they wrote would end up in the image. It did not
+          # pay either: storing it took 2.5 to 8 minutes to save 2 of compiling sidplayfp.
 
   publish:
     name: Publish the tag and point the add-on at it
