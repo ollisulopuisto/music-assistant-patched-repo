@@ -69,11 +69,13 @@ index 622d0c0..f47c3df 100644
          )
          self.audio_input = audio_input
          self.input_format = input_format
-@@ -549,6 +551,7 @@ async def get_ffmpeg_stream(
+@@ -549,8 +551,9 @@ async def get_ffmpeg_stream(
      extra_output_args: list[str] | None = None,
      pass_fds: tuple[int, ...] = (),
      verify_ssl: bool = True,
 +    preserve_dsd_downmix_gain: bool = False,
+     *,
+     zero_wav_data_size: bool = False,
  ) -> AsyncGenerator[bytes]:
      """
      Get the ffmpeg audio stream as async generator.
