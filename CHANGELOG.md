@@ -8,6 +8,8 @@ which the build writes.
 
 ## [Unreleased]
 
+- Spotify Soloist gives up on a silent track after 17 s instead of 30 s (server 0010). The stream's own limit is 20 s and always came first, so the log only said "Source stalled". It now says "Spotify stopped sending audio". This does not cure a stall, it names it. The test that was left out of the build for this now runs. Not tried on a device.
+
 - An audit of every patch, fixing what it found. Each fix has a test that failed first; nothing here was tried on a device.
   - Sleep timer (server 0014, frontend 0010): "end of the album" and "finish within" are timed anew. Skipping, seeking, another speed, a pause or an announcement moves the stop with the music; a crossfade that ends the last track early still stops there; an album counts as one album when only some of its tracks are matched to the library. "End of the track" and "end of the chapter" are upstream's own. "Until the end of the album" is offered only for a track that has one. Server 0018, a test of the old code, is dropped.
   - Spotify Soloist (server 0010): 5 seconds without audio from the capture ended the track. This patch only meant to log the silence, but its check raised an error of its own. It may explain some of the stalls; the logs of a stall would tell.

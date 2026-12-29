@@ -5,24 +5,30 @@ Subject: [PATCH] Log a long silence from the Spotify Soloist capture
 
 A Spotify track that stopped delivering audio ended with the generic 'Source stalled' error,
 and nothing recorded what the capture was doing. Log the state once the capture has been
-quiet for 5 s, and log when the silence ends. Adds a test that Soloist's own 30 s stall guard
-fires inside the stream watchdog's 20 s window; it is expected to fail until that is decided.
+quiet for 5 s, and log when the silence ends. Soloist's own stall guard now
+gives up after 17 s instead of 30 s, inside the stream watchdog's 20 s window, so the error
+says that Spotify stopped sending audio.
 ---
 
 diff --git a/music_assistant/providers/spotify/backends/soloist.py b/music_assistant/providers/spotify/backends/soloist.py
-index 7a27c2b..4f929d8 100644
+index 32005c7..0a8d016 100644
 --- a/music_assistant/providers/spotify/backends/soloist.py
 +++ b/music_assistant/providers/spotify/backends/soloist.py
-@@ -130,6 +130,8 @@ _READ_CHUNK_SIZE: Final[int] = 32768
+@@ -128,8 +128,11 @@ _PACE_BURST_S: Final[float] = 1.0
+ _READ_CHUNK_SIZE: Final[int] = 32768
+ # one wait slice on the FIFO read; state (process exit, errors) is checked between slices
  _READ_SLICE_S: Final[float] = 1.0
- # soloist delivers nothing while it rebuffers; give recovery some room
- _STALL_TIMEOUT_S: Final[float] = 30.0
+-# soloist delivers nothing while it rebuffers; give recovery some room
+-_STALL_TIMEOUT_S: Final[float] = 30.0
++# soloist delivers nothing while it rebuffers; give recovery some room, but give up before the
++# stream's own watchdog (STREAM_STALL_TIMEOUT) does, which cannot say what went wrong
++_STALL_TIMEOUT_S: Final[float] = 17.0
 +# how long the capture may go without PCM before the state is logged for diagnosis
 +_SILENCE_LOG_S: Final[float] = 5.0
  # waiting for the daemon's WS endpoint, events and the requested item to appear
  _STARTUP_TIMEOUT_S: Final[float] = 30.0
  # how often to check whether the events task has the WebSocket up yet
-@@ -1365,6 +1367,23 @@ class _SingleTrackRun:
+@@ -1415,6 +1418,23 @@ class _SingleTrackRun:
          await proc.wait()
          self._engine_exited = True
  
@@ -46,7 +52,7 @@ index 7a27c2b..4f929d8 100644
      async def _read_capture(self) -> None:
          """Read the capture FIFO for the run's whole life and cushion it for the consumer."""
          # The pace is the run's clock: the pipe sink applies no rate limit of its own, so how
-@@ -1377,6 +1396,7 @@ class _SingleTrackRun:
+@@ -1427,6 +1447,7 @@ class _SingleTrackRun:
          loop = asyncio.get_running_loop()
          pace_anchor: float | None = None
          paced_bytes = 0
@@ -54,7 +60,7 @@ index 7a27c2b..4f929d8 100644
          while not self._stopped:
              # once the engine is done the FIFO only drains, so a short wait tells
              # an emptied pipe as well as the full slice would
-@@ -1385,6 +1405,10 @@ class _SingleTrackRun:
+@@ -1435,6 +1456,10 @@ class _SingleTrackRun:
              try:
                  raw = await asyncio.wait_for(reader.read(_READ_CHUNK_SIZE), read_slice)
              except TimeoutError:
@@ -65,7 +71,7 @@ index 7a27c2b..4f929d8 100644
                  if self._engine_done():
                      # the engine is done and its last audio has been read
                      await self._finish_delivery()
-@@ -1407,6 +1431,7 @@ class _SingleTrackRun:
+@@ -1457,6 +1482,7 @@ class _SingleTrackRun:
                  # writer end closed: the capture sink is gone (pulse restart)
                  self._fail("Spotify playback was interrupted")
                  return
@@ -74,7 +80,7 @@ index 7a27c2b..4f929d8 100644
              offset, self._raw_total = self._raw_total, self._raw_total + len(raw)
              silent = not raw.strip(b"\x00")
 diff --git a/tests/providers/spotify/test_soloist_backend.py b/tests/providers/spotify/test_soloist_backend.py
-index 893d8e0..916ecf6 100644
+index 7d66278..975c818 100644
 --- a/tests/providers/spotify/test_soloist_backend.py
 +++ b/tests/providers/spotify/test_soloist_backend.py
 @@ -28,6 +28,7 @@ from music_assistant_models.streamdetails import StreamDetails
@@ -93,7 +99,7 @@ index 893d8e0..916ecf6 100644
      SoloistBackend,
      _Delivery,
      _SingleTrackRun,
-@@ -550,6 +552,48 @@ def _confirm_seeks(run: _SingleTrackRun) -> None:
+@@ -551,6 +553,48 @@ def _confirm_seeks(run: _SingleTrackRun) -> None:
      _client(run).seek.side_effect = lambda position_ms, **_: run._observe_position(position_ms)
  
  

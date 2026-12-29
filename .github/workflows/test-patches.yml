@@ -85,11 +85,8 @@ jobs:
           # Left out:
           # - test_filtergraph_complex_runs_in_ffmpeg is upstream's, and needs an option
           #   (afir=irnorm) that the runner's FFmpeg build lacks
-          # - test_the_capture_stall_gives_up_before_the_stream_watchdog states a known
-          #   defect that patch 0010 only adds logging for
           python -m pytest -q "${tests[@]}" tests/providers/filesystem_local/test_sync_config.py \
-            --deselect tests/helpers/test_ffmpeg.py::test_filtergraph_complex_runs_in_ffmpeg \
-            --deselect tests/providers/spotify/test_soloist_backend.py::test_the_capture_stall_gives_up_before_the_stream_watchdog
+            --deselect tests/helpers/test_ffmpeg.py::test_filtergraph_complex_runs_in_ffmpeg
 
   frontend:
     name: Frontend

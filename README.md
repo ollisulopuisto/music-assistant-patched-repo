@@ -29,7 +29,7 @@ The patches target the newest stable Music Assistant server and the frontend it 
 | `patches/server/0005-recommendations-layout.patch` | Lets a `recommendations_layout.json` in the data directory hide Discover rows, put others first and, if asked, drop the ones the library offers itself |
 | `patches/server/0007-loudness-analysis-can-be-disabled.patch` | Lets the builtin Loudness Analysis provider be disabled in Settings > Audio analysis (it was locked on). Disabling it stops the nightly scan and the pass during playback, at the cost of volume normalisation |
 | `patches/server/0008-playlists-first-letter-test.patch` | Test only: pins that a first-letter jump filters the library playlists |
-| `patches/server/0010-soloist-capture-silence-log.patch` | Logs what the Spotify Soloist capture was doing when it goes quiet for more than 5 s. Its test for the stall limits fails on purpose, and the build leaves that one test out |
+| `patches/server/0010-soloist-capture-silence-log.patch` | Logs what the Spotify Soloist capture was doing when it goes quiet for more than 5 s. Gives up after 17 s, before the stream's own 20 s limit, so the error names Spotify |
 | `patches/server/0011-now-playing-details.patch` | Sends the stream format and the artist image with the now-playing media, for the dashboard |
 | `patches/server/0012-playlist-jump-by-artist-album.patch` | Letter jumps in a playlist sorted by artist or album |
 | `patches/server/0013-dashboard-idle-close.patch` | Closes a now-playing dashboard on a Cast device once playback has been idle for a set time (30 minutes, 0 keeps it open) |
