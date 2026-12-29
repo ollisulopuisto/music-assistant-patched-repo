@@ -5,6 +5,121 @@ Music Assistant, rebuilt from upstream's own release with the patches in
 applied. Each entry names the upstream release it carries and the patches on top
 of it.
 
+## 2.11.3-upnext.2
+
+Built from [Music Assistant 2.11.3](https://github.com/music-assistant/server/releases/tag/2.11.3), with these patches applied:
+
+- **server** — Show the Pocket Casts Up Next queue as a podcast in the library
+- **server** — Stop re-asking Pocket Casts for the same account-wide status
+- **server** — Give the browse folders their episodes' show notes
+- **server** — Let a library listing start at a first letter
+- **server** — Let a layout file drop duplicate recommendation rows, hide rows and order them
+- **server** — Let loudness analysis be disabled
+- **server** — Test the first-letter jump on the playlists listing
+- **server** — Log a long silence from the Spotify Soloist capture
+- **server** — Send the stream format and the artist image with the now-playing media
+- **server** — Jump by artist or album in a playlist sorted that way
+- **server** — Close a now-playing dashboard that stays open beside idle playback
+- **server** — Sleep timer: stop at the end of a track, an album or a chapter
+- **server** — Now-playing dashboard: watch the player it shows, not the Cast device
+- **server** — Install the patched frontend wheel over the pinned one
+- **server** — Look for a user-supplied app_vars.json in the add-on data directory
+- **server** — Preserve multichannel PCM and convert DSD safely
+- **server** — Recognize DFF streams as DSD for PCM buffer accounting
+- **server** — Preserve direct DSD stereo downmix gain
+- **server** — Test MPD high-resolution multichannel settings
+- **server** — Read the decoded stream format from lighter stream records too
+- **server** — Bound surround PCM buffers by the host's buffer preset
+- **server** — Page a long playlist from memory instead of rebuilding it for every page
+- **server** — Page a podcast's episodes from memory instead of rebuilding them for every page
+- **server** — Add HVSC SID rendering provider with stereo widening
+- **server** — Build the upstream sidplayfp CLI with SIDLite for the runtime image
+- **frontend** — Refuse to render form controls from metadata markdown
+- **frontend** — Show a podcast episode's show notes where lyrics go
+- **frontend** — Add an A-Z strip to selected library listings
+- **frontend** — Show the A-Z strip on the playlists listing
+- **frontend** — Numbered jump strip for long playlists in their own order
+- **frontend** — Now-playing dashboard: artist portrait, bigger artwork, stream line and lyrics
+- **frontend** — Now-playing dashboard: full-height portrait, sharp art, new type
+- **frontend** — A-Z strip on a playlist sorted by artist or album
+- **frontend** — Sleep timer menu: end of track or chapter, end of album, finish within a time
+- **frontend** — Now-playing dashboard: one cover request, lyrics clock only with lyrics, no stale lyrics
+- **frontend** — Keep plain-text descriptions instead of re-parsing them on every row render
+- **frontend** — Initialize the numbered jump selector before its first watcher; exercise the rendered strip
+- **frontend** — Show the Pocket Casts Up Next queue in the order it plays
+
+### Upstream release notes for 2.11.3
+
+#### 📦 Stable Release
+
+_Changes since [2.11.2](https://github.com/music-assistant/server/releases/tag/2.11.2) · [See all commits](https://github.com/music-assistant/server/compare/2.11.2...2.11.3)_
+
+##### 🐛 Bugfixes
+
+- Keep live stream now-playing info up to date on players without a position (by @ryanmac8 in #8908)
+- Fix liked Spotify songs that could not be removed from the library (by @marcelveldt in #9311)
+- Fix playback stutter while Plex loads search results, albums and artists (by @marcelveldt in #9342)
+- Fix HEOS failing on 2GB of continuous WAV data  (by @Tommatheussen in #9367)
+- Stop asking ListenBrainz for an artist's top tracks (by @marcelveldt in #9378)
+- Show an external source when another app plays to a Sonos speaker (by @jbergler in #9385)
+- Keep AirPlay speakers in their group when they briefly drop off the network (by @marcelveldt in #9393)
+- Keep a skip when music is added to the queue right after it (by @marcelveldt in #9394)
+- Fix QQ Music recommendation rows failing once they are cached (by @Rustam751 in #9404)
+- Stop WLED Audio Sync repeating the last frame when frames stop coming (by @Rustam751 in #9405)
+- Fix clearing a like on a track or radio station played from a URL (by @marcelveldt in #9423)
+- Show accented and non-Latin characters correctly on UPnP/DLNA players (by @marcelveldt in #9427)
+- Continue music after an announcement to a group that isn't playing (by @marcelveldt in #9429)
+- Fix Plexamp draining the phone battery while it controls a Plex Connect player (by @marcelveldt in #9432)
+- Keep the Spotify app's volume in step when you change one speaker of a group (by @marcelveldt in #9433)
+- Bring a Sonos Port back into its AirPlay group after a network outage (by @marcelveldt in #9438)
+- Avoid unnecessary lookups after a restart or when a music service was down (by @OzGav in #9442)
+- Bring WiiM speakers back as their own players after the main speaker of their set is removed (by @marcelveldt in #9452)
+- Send 24-bit audio to a player that only accepts 24-bit (by @marcelveldt in #9453)
+- Keep an Endless Mix from one track going when its similar tracks were played recently (by @marcelveldt in #9456)
+- Show embedded covers from a WebDAV share when Verify SSL is off (by @marcelveldt in #9471)
+- Fix a short dropout at the start of Spotify tracks on a Raspberry Pi 5 (by @marcelveldt in #9480)
+- Round volume reported by Home Assistant and DLNA players (by @luismanuel001 in #9485)
+- Fix lossless playback staying silent on some Google Cast speakers (by @marcelveldt in #9488)
+- Count a password sign-in attempt from the moment it starts (by @marcelveldt in #9499)
+- Fix Spotify podcast episodes sometimes starting partway through (by @joepadmiraal in #9503)
+- Fix radio stations that are slow to answer not starting (by @marcelveldt in #9510)
+
+##### 🎨 Frontend Changes
+
+- Don't offer an admin players outside their player filter in the group controls (by @chriguschneider in [#3799](https://github.com/music-assistant/frontend/pull/3799))
+- Make the title on detail pages selectable again (by @marcelveldt in [#3807](https://github.com/music-assistant/frontend/pull/3807))
+- Fix locked group volume when the leading player has no volume control (by @marcelveldt in [#3776](https://github.com/music-assistant/frontend/pull/3776))
+- Hide the "Known issues" button for community providers (by @marcelveldt in [#3818](https://github.com/music-assistant/frontend/pull/3818))
+
+##### 🧰 Maintenance and dependency bumps
+
+<details>
+<summary>15 changes</summary>
+
+- Sync the library of streaming services once a day instead of twice (by @marcelveldt in #9346)
+- Send fewer requests to ARD Audiothek for podcast episodes (by @marcelveldt in #9327)
+- Send fewer requests to Storytel (by @marcelveldt in #9329)
+- Leave more personal details out of the diagnostics report (by @marcelveldt in #9333)
+- Let every music provider skip a library sync when nothing changed (by @marcelveldt in #9343)
+- Read only what is new from a Spotify library after a change (by @marcelveldt in #9345)
+- Don't keep restarting a Sonos speaker that can't reach Music Assistant (by @marcelveldt in #9349)
+- Skip the Qobuz library sync when the favourites did not change (by @marcelveldt in #9353)
+- Skip the Tidal library sync when the collection did not change (by @marcelveldt in #9354)
+- Skip the Spotify library sync when the library did not change (by @marcelveldt in #9356)
+- Keep a Tidal track in the library after Tidal replaced its id (by @marcelveldt in #9359)
+- Skip an unchanged library sync again when the same item keeps failing (by @marcelveldt in #9389)
+- YouTube Music: pace every request of a library sync (by @marcelveldt in #9392)
+- Don't show an AirPlay Receiver as paused right after it starts (by @marcelveldt in #9399)
+- Reconnect a browser or app player when its user's access changes (by @marcelveldt in #9501)
+
+</details>
+
+#### :bow: Thanks to our contributors
+
+Special thanks to the following contributors who helped with this release:
+
+@OzGav, @Rustam751, @Tommatheussen, @chriguschneider, @jbergler, @joepadmiraal, @luismanuel001, @marcelveldt, @ryanmac8
+
 ## 2.11.3-upnext.1
 
 Built from [Music Assistant 2.11.3](https://github.com/music-assistant/server/releases/tag/2.11.3), with these patches applied:
